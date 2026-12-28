@@ -48,6 +48,18 @@ public static class Names
         return "None";
     }
 
+    // The pictures the editors' own lists show, or 0 for none.
+    public static uint PoseIcon(ushort id) => (uint)(Plugin.DataManager.GetExcelSheet<BannerTimeline>().GetRowOrDefault(id)?.Icon ?? 0);
+
+    public static uint ExpressionIcon(byte id) =>
+        id == 0 ? 0 : Plugin.DataManager.GetExcelSheet<BannerFacial>().GetRowOrDefault(id)?.Emote.ValueNullable?.Icon ?? 0;
+
+    public static uint BackgroundIcon(ushort id) => (uint)(Plugin.DataManager.GetExcelSheet<BannerBg>().GetRowOrDefault(id)?.Icon ?? 0);
+
+    public static uint FrameIcon(ushort id) => (uint)(Plugin.DataManager.GetExcelSheet<BannerFrame>().GetRowOrDefault(id)?.Icon ?? 0);
+
+    public static uint AccentIcon(ushort id) => (uint)(Plugin.DataManager.GetExcelSheet<BannerDecoration>().GetRowOrDefault(id)?.Icon ?? 0);
+
     /// <summary>A job's name, capitalised ("Paladin"), or empty when not known.</summary>
     public static string Job(byte id) => id != 0 && Plugin.DataManager.GetExcelSheet<ClassJob>().GetRowOrDefault(id) is { } row
         ? System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(row.Name.ExtractText())

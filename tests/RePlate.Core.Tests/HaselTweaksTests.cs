@@ -128,7 +128,7 @@ public class HaselTweaksTests : IDisposable
     }
 
     [Fact]
-    public void BringingThemOverTwiceAddsNothingNew()
+    public async Task BringingThemOverTwiceAddsNothingNew()
     {
         var store = new PresetStore(Path.Combine(folder, "plates.json"));
         var files = new ImageFiles(Path.Combine(folder, "replate"));
@@ -138,9 +138,11 @@ public class HaselTweaksTests : IDisposable
             new { Id = Guid.NewGuid(), Name = "Casual", Preset = HaselTweaksCode.Encode(PresetTests.Portrait(pose: 60)), Tags = Array.Empty<Guid>() });
         var first = HaselTweaksLibrary.Parse(json).Contents with { Pictures = new() { [id] = BackupTests.Png(30) } };
 
-        Assert.Equal(new BackupImport(2, 0), HaselTweaksLibrary.AddTo(store, files, first, 7));
-        Assert.Equal(new BackupImport(0, 2), HaselTweaksLibrary.AddTo(store, files, HaselTweaksLibrary.Parse(json).Contents, 7));
-        Assert.Equal(new BackupImport(2, 0), HaselTweaksLibrary.AddTo(store, files, HaselTweaksLibrary.Parse(json).Contents, 8));
+        var plan = HaselTweaksLibrary.Plan(store, first, 7);
+        Assert.Equal(0, await plan.SavePicturesAsync(files, TestContext.Current.CancellationToken));
+        Assert.Equal(new BackupImport(2, 0), plan.AddTo(store));
+        Assert.Equal(new BackupImport(0, 2), HaselTweaksLibrary.Plan(store, HaselTweaksLibrary.Parse(json).Contents, 7).AddTo(store));
+        Assert.Equal(new BackupImport(2, 0), HaselTweaksLibrary.Plan(store, HaselTweaksLibrary.Parse(json).Contents, 8).AddTo(store));
 
         var mine = store.For(7, PresetKind.Portrait);
         Assert.Equal(2, mine.Count);

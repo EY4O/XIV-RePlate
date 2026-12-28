@@ -4,6 +4,8 @@ using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Components;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using RePlate.Core.Plates;
@@ -19,6 +21,7 @@ public sealed class PlatesTab
 
     private readonly Plugin plugin;
     private readonly PlateImages images;
+    private readonly Thumbnails thumbnails;
     private readonly PresetHeader header;
     private readonly ImportPopup import;
 
@@ -31,27 +34,26 @@ public sealed class PlatesTab
     private DateTime checkAt;
     private string newName = "";
     private string filter = "";
-    private string status = "";
+    private readonly Status status = new();
     private PlatePreset? undoing;
-    private bool statusWarning;
     private Guid selected;
 
-    public PlatesTab(Plugin plugin, PlateImages images)
+    public PlatesTab(Plugin plugin, PlateImages images, Thumbnails thumbnails)
     {
         this.plugin = plugin;
         this.images = images;
-        header = new PresetHeader(plugin, images, text => SetStatus(text));
+        this.thumbnails = thumbnails;
+        header = new PresetHeader(plugin, images, thumbnails, status);
         import = new ImportPopup(plugin);
     }
 
     public void Draw()
     {
         var store = plugin.Store;
-        if (store.Error is { } error) ImGui.TextColored(Theme.Bad, error);
         var owner = plugin.CharacterId;
         if (owner == 0)
         {
-            ImGui.TextDisabled("Log in to see your plates.");
+            Ui.Empty(FontAwesomeIcon.IdCard, "You're not logged in", "Log in on a character to see their plates.");
             return;
         }
 
@@ -63,15 +65,16 @@ public sealed class PlatesTab
         DrawToolbar();
         if (import.Draw(owner) is { } added)
         {
-            if (added.Kind == PresetKind.Portrait) SetStatus($"Added \"{added.Name}\" to your portraits.");
+            if (added.Kind == PresetKind.Portrait) status.Set($"Added \"{added.Name}\" to your portraits.", Tone.Good);
             else
             {
                 filter = "";
                 Select(added.Id);
-                SetStatus($"Added \"{added.Name}\".");
+                status.Set($"Added \"{added.Name}\".", Tone.Good);
             }
         }
-        ImGui.Separator();
+        if (Running) DrawRun();
+        else status.Draw();
 
         var presets = store.For(owner)
             .Where(p => filter.Length == 0 || p.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
@@ -79,7 +82,7 @@ public sealed class PlatesTab
             .ToList();
         if (presets.All(p => p.Id != selected)) Select(presets.FirstOrDefault()?.Id ?? Guid.Empty);
 
-        var listWidth = 250 * ImGuiHelpers.GlobalScale;
+        var listWidth = 270 * ImGuiHelpers.GlobalScale;
         using (var list = ImRaii.Child("##list", new Vector2(listWidth, 0), true))
         {
             if (list.Success) DrawList(presets);
@@ -98,7 +101,7 @@ public sealed class PlatesTab
         ImGui.SameLine();
         using (ImRaii.Disabled(capturing != null || !plugin.Store.CanWrite))
         {
-            if (Theme.PrimaryButton("Save current plate")) StartCapture();
+            if (Theme.PrimaryButton(FontAwesomeIcon.Save, "Save current plate")) StartCapture();
             plugin.Guide.Mark(GuideTarget.SavePlate);
         }
         Ui.TipAlways("Copies the portrait and design from your open adventurer plate.");
@@ -115,12 +118,16 @@ public sealed class PlatesTab
         ImGui.SameLine();
         if (ImGui.Button("Import")) import.Open();
         Ui.Tip("Add a plate someone shared with you, from its share code.");
-        if (status.Length > 0)
-        {
-            ImGui.SameLine();
-            if (statusWarning) ImGui.TextColored(Theme.Warning, status);
-            else ImGui.TextDisabled(status);
-        }
+    }
+
+    private bool Running => plugin.Designs.Running || plugin.Restore.Running;
+
+    // While a restore or a design is going in: what's happening, and Stop.
+    private void DrawRun()
+    {
+        Ui.Notice(plugin.Restore.Running ? plugin.Restore.Progress : plugin.Designs.Progress, Tone.Accent);
+        if (Theme.DangerButton("Stop"))
+            Plugin.Framework.RunOnFrameworkThread(() => plugin.StopAll("Stopped. Anything not saved yet can be undone by closing the editor without saving."));
     }
 
     // Undoing is a restore of the plate kept from before the last one. Starting it keeps the plate it replaces as the
@@ -128,28 +135,45 @@ public sealed class PlatesTab
     private void DrawUndo()
     {
         var owner = plugin.CharacterId;
-        if (undoing != null && (undoing.Owner != owner || !plugin.Restore.AwaitingReview(undoing.Id))) undoing = null;
+        // A restore that's part way through is only ever this one's: starting another settles it.
+        if (undoing != null && !Busy && (undoing.Owner != owner || !plugin.Restore.PartWay(undoing.Id))) undoing = null;
         var undo = undoing ?? plugin.Store.UndoFor(owner);
         using (ImRaii.Disabled(undo == null || Busy))
         {
             // Accented only when there's a restore to go back to.
             var label = undoing != null ? "Continue undo" : "Undo";
-            var pressed = undo != null ? Theme.PrimaryButton(label) : ImGui.Button(label);
-            if (pressed && undo != null)
-            {
-                undoing = undo;
-                StartRun(() => plugin.Restore.Start(undo, owner), "Undoing...");
-            }
+            var pressed = undo != null ? Theme.PrimaryButton(FontAwesomeIcon.Undo, label) : ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, label);
+            if (pressed && undo != null) StartUndo(undo);
         }
         Ui.TipAlways(undo == null ? "After a restore, this puts back the plate you had before it."
             : undoing != null ? $"Goes on putting back {undo.Name}."
             : $"Puts back {undo.Name}, from {Ui.Ago(undo.CreatedAt)}. It restores like any plate, so pressing it again redoes.");
+
+        var history = plugin.Store.UndoHistory(owner);
+        if (history.Count < 2) return;
+        ImGui.SameLine(0, 2 * ImGuiHelpers.GlobalScale);
+        using (ImRaii.Disabled(Busy))
+        {
+            if (ImGuiComponents.IconButton("##undoHistory", FontAwesomeIcon.History)) ImGui.OpenPopup("##undoHistoryPopup");
+        }
+        Ui.TipAlways("Go back further");
+        using var popup = ImRaii.Popup("##undoHistoryPopup");
+        if (!popup.Success) return;
+        ImGui.TextDisabled("Put back...");
+        foreach (var plate in history)
+        {
+            using var id = ImRaii.PushId(plate.Id.ToString());
+            if (ImGui.MenuItem(plate.Name)) StartUndo(plate);
+            ImGui.SameLine();
+            ImGui.TextDisabled(Ui.Ago(plate.CreatedAt));
+        }
     }
 
-    private void SetStatus(string text, bool warning = false)
+    private void StartUndo(PlatePreset plate)
     {
-        status = text;
-        statusWarning = warning;
+        var owner = plugin.CharacterId;
+        undoing = plate;
+        StartRun(() => plugin.Restore.Start(plate, owner), "Undoing...");
     }
 
     private void StartCapture()
@@ -158,7 +182,7 @@ public sealed class PlatesTab
         var race = Plugin.PlayerState.Race.RowId;
         var tribe = Plugin.PlayerState.Tribe.RowId;
         var sex = (byte)Plugin.PlayerState.Sex;
-        SetStatus("Reading your plate...");
+        status.Set("Reading your plate...");
         capturing = Plugin.Framework.RunOnFrameworkThread(() => plugin.Reader.Capture(owner, race, tribe, sex));
     }
 
@@ -166,24 +190,25 @@ public sealed class PlatesTab
     {
         if (opening is { IsCompleted: true } open)
         {
-            SetStatus(open.IsCompletedSuccessfully ? open.Result ?? "" : "Couldn't open your plate.");
+            var problem = open.IsCompletedSuccessfully ? open.Result : "Couldn't open your plate.";
+            if (problem != null) status.Set(problem, Tone.Warning);
             opening = null;
         }
         if (capturing is not { IsCompleted: true } done) return;
         capturing = null;
         if (!done.IsCompletedSuccessfully)
         {
-            SetStatus("Couldn't read your plate.", true);
+            status.Set("Couldn't read your plate.", Tone.Bad);
             Plugin.Log.Error(done.Exception!, "Reading the plate failed");
             return;
         }
-        SetStatus(done.Result.Message, done.Result.Preset == null);
+        status.Set(done.Result.Message, done.Result.Preset == null ? Tone.Warning : Tone.Good);
         if (done.Result.Preset is not { } preset || preset.Owner != owner) return;
 
         var name = PlatePreset.CleanName(newName);
         preset.Name = name.Length > 0 ? name : $"Plate {preset.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
         plugin.Store.Add(preset);
-        plugin.Store.Save();
+        if (!plugin.Store.Save()) status.Clear();
         newName = "";
         filter = "";
         Select(preset.Id);
@@ -193,7 +218,7 @@ public sealed class PlatesTab
     {
         var owner = plugin.CharacterId;
         applied = preset;
-        SetStatus("Applying...");
+        status.Set("Applying...");
         applying = Plugin.Framework.RunOnFrameworkThread(() => plugin.Editor.Apply(preset, owner));
     }
 
@@ -205,12 +230,12 @@ public sealed class PlatesTab
             applying = null;
             if (!apply.IsCompletedSuccessfully)
             {
-                SetStatus("Couldn't apply the portrait.", true);
+                status.Set("Couldn't apply the portrait.", Tone.Bad);
                 Plugin.Log.Error(apply.Exception!, "Applying the portrait failed");
                 applied = null;
                 return;
             }
-            SetStatus(apply.Result.Message, !apply.Result.Applied);
+            status.Set(apply.Result.Message, apply.Result.Applied ? Tone.Info : Tone.Warning);
             if (apply.Result.Applied) checkAt = DateTime.UtcNow + CheckDelay;
             else applied = null;
         }
@@ -222,20 +247,21 @@ public sealed class PlatesTab
         checking = null;
         if (!check.IsCompletedSuccessfully)
         {
-            SetStatus("Couldn't check the editor.", true);
+            status.Set("Couldn't check the editor.", Tone.Bad);
             Plugin.Log.Error(check.Exception!, "Checking the portrait failed");
         }
         else
         {
             var result = check.Result;
-            var otherBody = applied is { } p && (p.Race != Plugin.PlayerState.Race.RowId || p.Sex != (byte)Plugin.PlayerState.Sex);
-            var note = result.Applied && otherBody ? " It was saved on a different race, so check the framing." : "";
-            SetStatus(result.Message + note, !result.Clean || note.Length > 0);
+            var body = Plugin.PlayerState;
+            var otherBody = applied?.MadeOnOtherBody(body.Race.RowId, body.Tribe.RowId, (byte)body.Sex) ?? false;
+            var note = result.Applied && otherBody ? " It was made on a different race or gender, so check the framing." : "";
+            status.Set(result.Message + note, result.Clean && note.Length == 0 ? Tone.Good : Tone.Warning);
         }
         applied = null;
     }
 
-    // A design apply and a restore both run over a few seconds; show how far they got, then the outcome.
+    // A design apply and a restore both run over a few seconds; this shows how they ended.
     private void FinishRuns()
     {
         if (starting is { IsCompleted: true } start)
@@ -243,23 +269,25 @@ public sealed class PlatesTab
             starting = null;
             if (!start.IsCompletedSuccessfully)
             {
-                SetStatus("Couldn't start.", true);
+                status.Set("Couldn't start.", Tone.Bad);
                 Plugin.Log.Error(start.Exception!, "Starting failed");
             }
-            else if (!start.Result.Applied) SetStatus(start.Result.Message, true);
+            else if (!start.Result.Applied) status.Set(start.Result.Message, Tone.Warning);
         }
-        if (plugin.Designs.Running) SetStatus(plugin.Designs.Progress);
-        if (plugin.Restore.Running) SetStatus(plugin.Restore.Progress);
-        if (plugin.Designs.TakeResult() is { } result) SetStatus(result.Message, !result.Clean);
-        if (plugin.Restore.TakeResult() is { } restored) SetStatus(restored.Message, !restored.Clean);
+        if (plugin.Designs.TakeResult() is { } result) ShowResult(result);
+        if (plugin.Restore.TakeResult() is { } restored) ShowResult(restored);
     }
+
+    /// <summary>Shows how a restore or design apply ended. Also called when it ended with the window closed.</summary>
+    public void ShowResult(ApplyResult result) =>
+        status.Set(result.Message, result.Clean ? Tone.Good : result.Applied ? Tone.Accent : Tone.Warning);
 
     private bool Busy => plugin.Designs.Running || plugin.Restore.Running || plugin.GearsetRun.Running ||
                          starting != null || applying != null || applied != null;
 
-    private void StartRun(Func<ApplyResult> start, string status)
+    private void StartRun(Func<ApplyResult> start, string message)
     {
-        SetStatus(status);
+        status.Set(message);
         starting = Plugin.Framework.RunOnFrameworkThread(start);
     }
 
@@ -267,38 +295,77 @@ public sealed class PlatesTab
     {
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##filter", "Search", ref filter, 64);
-        ImGui.TextDisabled($"{presets.Count} plate{(presets.Count == 1 ? "" : "s")}");
-        ImGui.Separator();
         if (presets.Count == 0)
         {
-            ImGui.TextWrapped(filter.Length > 0 ? "Nothing matches." : "No plates yet. Open your adventurer plate and press Save current plate.");
+            if (filter.Length > 0) Ui.Empty(FontAwesomeIcon.Search, "Nothing matches", "Try a different name or race.");
+            else ImGui.TextDisabled("No plates yet.");
             return;
         }
-        foreach (var preset in presets)
+        ImGui.TextDisabled($"{presets.Count} plate{(presets.Count == 1 ? "" : "s")}");
+        foreach (var preset in presets) DrawRow(preset);
+    }
+
+    // A row: a small picture, the name, and what it is.
+    private void DrawRow(PlatePreset preset)
+    {
+        using var id = ImRaii.PushId(preset.Id.ToString());
+        var scale = ImGuiHelpers.GlobalScale;
+        var pad = 6 * scale;
+        var line = ImGui.GetTextLineHeight();
+        var size = new Vector2(ImGui.GetContentRegionAvail().X, line * 2 + 4 * scale + pad * 2);
+        var min = ImGui.GetCursorScreenPos();
+        if (ImGui.InvisibleButton("##row", size)) Select(preset.Id);
+        header.Menu(preset, () => Select(preset.Id));
+        if (!ImGui.IsItemVisible()) return;
+        var hovered = ImGui.IsItemHovered();
+        var isSelected = preset.Id == selected;
+
+        var draw = ImGui.GetWindowDrawList();
+        var rounding = 5 * scale;
+        var max = min + size;
+        if (isSelected) draw.AddRectFilled(min, max, ImGui.GetColorU32(ImGuiCol.Header), rounding);
+        else if (hovered) draw.AddRectFilled(min, max, ImGui.GetColorU32(Theme.CardHover), rounding);
+        if (isSelected) draw.AddRectFilled(min, new Vector2(min.X + 3 * scale, max.Y), ImGui.GetColorU32(Theme.AccentText), rounding, ImDrawFlags.RoundCornersLeft);
+
+        var pictureMin = min + new Vector2(pad + 2 * scale, pad);
+        var pictureSize = new Vector2((size.Y - pad * 2) * 1.6f, size.Y - pad * 2);
+        draw.AddRectFilled(pictureMin, pictureMin + pictureSize, ImGui.GetColorU32(Theme.Well), 3 * scale);
+        if (thumbnails.Get(preset.Id) is { } picture)
         {
-            using var id = ImRaii.PushId(preset.Id.ToString());
-            if (preset.Favorite) Summary.Star();
-            if (ImGui.Selectable(preset.Name, preset.Id == selected)) Select(preset.Id);
-            header.Menu(preset, () => Select(preset.Id));
-            var parts = (preset.Portrait != null ? "Portrait" : "") + (preset.Portrait != null && preset.Design != null ? " + " : "") +
-                        (preset.Design != null ? "Design" : "");
-            using (ImRaii.PushIndent())
-                ImGui.TextDisabled($"{Names.Race(preset.Race, preset.Sex)} · {preset.UpdatedAt.ToLocalTime():MM-dd-yyyy} · {parts}" +
-                                   (preset.Imported ? " · Shared" : ""));
+            var (uv0, uv1) = Ui.Cover(picture.Size, pictureSize);
+            draw.AddImageRounded(picture.Handle, pictureMin, pictureMin + pictureSize, uv0, uv1, 0xFFFFFFFF, 3 * scale);
         }
+        else Ui.Icon(draw, FontAwesomeIcon.IdCard, pictureMin + pictureSize / 2, Theme.Muted, 0.9f);
+
+        var textX = pictureMin.X + pictureSize.X + 8 * scale;
+        var room = max.X - pad - textX;
+        if (preset.Favorite)
+        {
+            room -= line;
+            Ui.Icon(draw, FontAwesomeIcon.Star, new Vector2(max.X - pad - line / 2, min.Y + pad + line / 2), Theme.AccentText, 0.7f);
+        }
+        draw.AddText(new Vector2(textX, min.Y + pad), ImGui.GetColorU32(isSelected ? Theme.AccentText : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]),
+            Ui.Fit(preset.Name, room));
+        // Only what's out of the ordinary: a plate normally has both parts.
+        var only = preset.Portrait == null ? "Design only" : preset.Design == null ? "Portrait only" : "";
+        var details = string.Join(" · ", new[] { preset.Imported ? "Shared" : "", only, Names.Race(preset.Race, preset.Sex), $"{preset.UpdatedAt.ToLocalTime():MM-dd-yyyy}" }
+            .Where(s => s.Length > 0));
+        draw.AddText(new Vector2(textX, min.Y + pad + line + 4 * scale), ImGui.GetColorU32(Theme.Muted), Ui.Fit(details, max.X - pad - textX));
     }
 
     private void DrawDetail(PlatePreset? preset)
     {
         if (preset == null)
         {
-            ImGui.TextDisabled("Select a plate.");
+            if (filter.Length == 0)
+                Ui.Empty(FontAwesomeIcon.IdCard, "Save your first plate", "Open your adventurer plate, then press Save current plate. " +
+                    "Change anything you like afterwards; Restore puts this one back.");
             return;
         }
 
         var subtitle = preset.Imported
-            ? $"Shared, made on {Names.Race(preset.Race, preset.Sex)} - Added {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}"
-            : $"{Names.Race(preset.Race, preset.Sex)} - Created {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}";
+            ? $"Shared, made on {Names.Race(preset.Race, preset.Sex)} · Added {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}"
+            : $"{Names.Race(preset.Race, preset.Sex)} · Created {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}";
         if (header.Draw(preset, subtitle))
         {
             selected = Guid.Empty;
@@ -307,7 +374,7 @@ public sealed class PlatesTab
         ImGui.Spacing();
         DrawActions(preset);
         ImGui.Spacing();
-        ImGui.Separator();
+        images.Draw(plugin.Store.CanWrite);
         using (var table = ImRaii.Table("##summary", 2, ImGuiTableFlags.SizingStretchSame))
         {
             if (table.Success)
@@ -318,23 +385,15 @@ public sealed class PlatesTab
                 Summary.Design(preset.Design);
             }
         }
-        ImGui.Separator();
-        images.Draw(plugin.Store.CanWrite);
     }
 
     private void DrawActions(PlatePreset preset)
     {
         var owner = plugin.CharacterId;
-        if (plugin.Designs.Running || plugin.Restore.Running)
-        {
-            if (Theme.DangerButton("Stop"))
-                Plugin.Framework.RunOnFrameworkThread(() => plugin.StopAll("Stopped. Anything not saved yet can be undone by closing the editor without saving."));
-            return;
-        }
-
         using (ImRaii.Disabled(Busy))
         {
-            if (Theme.PrimaryButton("Restore"))
+            var partWay = plugin.Restore.PartWay(preset.Id);
+            if (Theme.PrimaryButton(FontAwesomeIcon.PaintBrush, partWay ? "Continue restore" : "Restore"))
                 StartRun(() => plugin.Restore.Start(preset, owner), "Restoring...");
             plugin.Guide.Mark(GuideTarget.Restore);
             Ui.TipAlways(plugin.Configuration.PauseBeforeSave

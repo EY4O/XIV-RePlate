@@ -79,7 +79,7 @@ internal static class Theme
         Rgb(0x5C5C5C), Rgb(0x3A3A3A), Rgb(0x484848), Rgb(0x2E2E2E));
 
     private static readonly Vector4 GameText = Rgb(0xEEEEEE), GameTextDim = Rgb(0x9C9C9C), GameFrameGold = Rgb(0xB89B65);
-    private static readonly Vector4 DangerFill = Rgb(0xC9433F), White = new(1, 1, 1, 1);
+    private static readonly Vector4 DangerFill = Rgb(0xC9433F), LightRed = Rgb(0xFF8A80), White = new(1, 1, 1, 1);
 
     private static Palette Look => Game ? GameLook : Own;
     private static Vector4 Background => Look.Background;
@@ -107,6 +107,16 @@ internal static class Theme
     public static Vector4 Warning => Color(Tone.Warning);
     public static Vector4 Bad => Color(Tone.Bad);
     public static Vector4 Muted => Color(Tone.Neutral);
+
+    /// <summary>What cards and rows are filled with, a step up from the window behind them.</summary>
+    public static Vector4 Card => On ? Surface : ImGui.GetStyle().Colors[(int)ImGuiCol.FrameBg] with { W = 0.35f };
+    public static Vector4 CardHover => On ? Frame : ImGui.GetStyle().Colors[(int)ImGuiCol.FrameBgHovered] with { W = 0.45f };
+
+    /// <summary>A card's thin edge.</summary>
+    public static Vector4 Edge => On ? Line : ImGui.GetStyle().Colors[(int)ImGuiCol.Border];
+
+    /// <summary>What an empty picture is filled with.</summary>
+    public static Vector4 Well => On ? Frame : ImGui.GetStyle().Colors[(int)ImGuiCol.FrameBg];
 
     public readonly record struct Pushed(int Colors, int Vars, IDisposable? Font = null);
 
@@ -159,8 +169,12 @@ internal static class Theme
                 (ImGuiStyleVar.TabRounding, 5 * scale), (ImGuiStyleVar.FrameBorderSize, 0),
             ];
         foreach (var (variable, value) in vars) ImGui.PushStyleVar(variable, value);
+        // A little more room than Dalamud's own style, inside buttons and between things.
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(8, 4) * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 6) * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 10) * scale);
         // The title bar is drawn in the font pushed here, so it gets the game's title font; the contents get the text font.
-        return new(colors.Length + text.Length, vars.Length, Game ? titleFont?.Push() : null);
+        return new(colors.Length + text.Length, vars.Length + 3, Game ? titleFont?.Push() : null);
     }
 
     /// <summary>For inside a window: the game style's text font, and grey edges on everything but the window's frame.</summary>
@@ -187,6 +201,14 @@ internal static class Theme
         return ImGui.Button(label, size);
     }
 
+    /// <summary>The same with an icon before the text.</summary>
+    public static bool PrimaryButton(FontAwesomeIcon icon, string text)
+    {
+        using var edge = ImRaii.PushColor(ImGuiCol.Border, Accent, Game);
+        using var colors = Filled(Accent, OnAccent, On && !Game);
+        return ImGuiComponents.IconButtonWithText(icon, text);
+    }
+
     /// <summary>Filled with the accent even with the theme off, for the one button that should always stand out.</summary>
     public static bool AccentIconButton(FontAwesomeIcon icon, string text)
     {
@@ -211,10 +233,10 @@ internal static class Theme
         return ImGuiComponents.IconButtonWithText(icon, text);
     }
 
-    /// <summary>For removing things: red with the theme, red text without.</summary>
-    public static bool DangerButton(string label)
+    /// <summary>For stopping and removing things: red with the theme, red text without. Quiet is red text either way.</summary>
+    public static bool DangerButton(string label, bool quiet = false)
     {
-        using var colors = On ? Filled(DangerFill, White, true) : ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.DalamudRed);
+        using var colors = On && !quiet ? Filled(DangerFill, White, true) : ImRaii.PushColor(ImGuiCol.Text, On ? Bad : LightRed);
         return ImGui.SmallButton(label);
     }
 
@@ -227,7 +249,7 @@ internal static class Theme
     private static Vector4 OnAccent => TextOn(Accent);
 
     // Dark text on a light fill, white on a dark one.
-    private static Vector4 TextOn(Vector4 fill) =>
+    public static Vector4 TextOn(Vector4 fill) =>
         0.2126f * fill.X + 0.7152f * fill.Y + 0.0722f * fill.Z > 0.5f ? Rgb(0x1E1606) : White;
 
     /// <summary>A short status in a tinted, rounded label. Plain coloured text with the theme off.</summary>
@@ -248,13 +270,20 @@ internal static class Theme
         ImGui.Dummy(size);
     }
 
-    /// <summary>A small heading for a group of settings.</summary>
+    /// <summary>A small heading for a group of settings, with a line running on from it.</summary>
     public static void Section(string title)
     {
         ImGui.Spacing();
         // The game titles its sections in plain light text; the RePlate look uses small capitals.
-        using (ImRaii.PushColor(ImGuiCol.Text, Muted, On && !Game)) ImGui.TextUnformatted(On && !Game ? title.ToUpperInvariant() : title);
-        ImGui.Separator();
+        var text = On && !Game ? title.ToUpperInvariant() : title;
+        using (ImRaii.PushColor(ImGuiCol.Text, Muted, On && !Game)) ImGui.TextUnformatted(text);
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var y = MathF.Round((min.Y + max.Y) / 2);
+        var end = min.X + ImGui.GetContentRegionAvail().X;
+        var start = max.X + 8 * ImGuiHelpers.GlobalScale;
+        if (end > start) ImGui.GetWindowDrawList().AddLine(new Vector2(start, y), new Vector2(end, y), ImGui.GetColorU32(ImGuiCol.Separator));
+        ImGuiHelpers.ScaledDummy(1);
     }
 
     public static Vector4 Rgb(uint rgb, float alpha = 1f) =>

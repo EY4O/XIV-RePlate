@@ -87,7 +87,8 @@ public sealed unsafe class PlateReader
         return null;
     }
 
-    private static bool EditorOpen()
+    /// <summary>Whether Edit Portrait or Edit Plate Design is open.</summary>
+    internal static bool EditorOpen()
     {
         var portrait = Plugin.GameGui.GetAddonByName("BannerEditor");
         if (!portrait.IsNull && portrait.IsVisible) return true;

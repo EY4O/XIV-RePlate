@@ -12,7 +12,7 @@ public enum PlatePart { Portrait, Design }
 /// Restores a saved portrait or design the way you would by hand: open your plate, pick the editor from its edit
 /// menu, put the saved choices in and check them. By default it stops there for you to look it over and press Save;
 /// with that setting off it presses Save itself and checks what the plate kept. Anything unexpected stops it, with
-/// the editor left open for you. Before it changes anything it keeps what the plate had, so the restore can be undone.
+/// the editor left open for you. It reads what the plate had first, and keeps that for Undo once something is saved.
 /// Start and Update run on the framework thread.
 /// </summary>
 public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor designs, PresetStore store, Func<bool> pauseBeforeSave)
@@ -29,14 +29,21 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
     private static readonly TimeSpan StepLimit = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan DesignLimit = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(1);
+    // After an editor closes: when the plate can be trusted to show what was saved, and when nothing more will come.
+    private static readonly TimeSpan SavedDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan NotSavedDelay = TimeSpan.FromSeconds(10);
 
     private readonly Queue<PlatePart> parts = new();
     private readonly List<string> done = [];
     private readonly List<string> matched = [];
-    // Parts left in an editor for the player to review, with what the plate had saved before; once that changes,
-    // the player has saved, and the next Restore moves on to the other part.
-    private readonly Dictionary<(Guid, PlatePart), string> reviewed = [];
+    // Parts left in an editor for the player; once they've saved one, the next Restore moves on to the other.
+    private readonly ReviewLog reviews = new();
+    private readonly Dictionary<PlatePart, DateTime> closedSince = [];
+    private DateTime nextWatch;
     private string? savedBefore;
+    // What the plate had, until something is saved over it and it goes into the library as the newest undo.
+    private PlatePreset? undo;
+    private string undoNote = "";
     private PlatePreset? preset;
     private ulong owner;
     private PlatePart part;
@@ -85,10 +92,17 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
         if (what.Count == 0) return new(false, "This plate has nothing saved to restore.");
         if (Visible("SelectYesno") || Visible("SelectOk")) return new(false, "Answer the open dialog first.");
         if (Visible(PortraitWindow) && Visible(DesignWindow)) return new(false, "Close Edit Portrait or Edit Plate Design first.");
+        // With an editor open there's no telling what the plate has saved, and Undo needs that. Going on with a restore
+        // that's waiting in the editor is fine: it was read before that one started.
+        if (PlateReader.EditorOpen() && !reviews.Continues(preset.Id))
+            return new(false, $"Close {(Visible(DesignWindow) ? "Edit Plate Design" : "Edit Portrait")} first, so RePlate can keep what your plate has now for Undo.");
 
+        // Another character's reviews can't be followed from here.
+        if (owner != this.owner) reviews.Clear();
         this.preset = preset;
         this.owner = owner;
         undoTaken = false;
+        undoNote = "";
         finished = null;
         done.Clear();
         matched.Clear();
@@ -101,12 +115,22 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
 
     public void Stop(string message) => Finish(new ApplyResult(false, message));
 
-    /// <summary>True while part of this preset waits in an editor for the player to save, so the next Restore goes on with it.</summary>
-    public bool AwaitingReview(Guid presetId) => reviewed.Keys.Any(k => k.Item1 == presetId);
+    /// <summary>True while a restore of this preset is part way, so the next Restore goes on with it.</summary>
+    public bool PartWay(Guid presetId) => reviews.Continues(presetId);
 
     public void Update()
     {
-        if (preset == null || DateTime.UtcNow < nextAction) return;
+        if (preset == null)
+        {
+            WatchReviews();
+            return;
+        }
+        if (GameState.Left(owner))
+        {
+            Stop("You left the area or logged out, so RePlate stopped.");
+            return;
+        }
+        if (DateTime.UtcNow < nextAction) return;
         // Nothing here opens a dialog; one showing up means something went differently than planned.
         if (Visible("SelectYesno") || Visible("SelectOk"))
         {
@@ -164,6 +188,7 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
     {
         if (PlateReader.GetOwnCard(owner, out _) == null)
         {
+            SettleReviews();
             TakeUndo();
             Go(Step.OpenEditor);
             return;
@@ -191,18 +216,70 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
     {
         if (undoTaken) return;
         undoTaken = true;
-        if (reviewed.Keys.Any(k => k.Item1 == preset!.Id)) return;
+        if (reviews.Continues(preset!.Id)) return;
+        undo = null;
         var body = Plugin.PlayerState;
         var capture = new PlateReader().Capture(owner, body.Race.RowId, body.Tribe.RowId, (byte)body.Sex);
         if (capture.Preset is not { } before)
         {
             Plugin.Log.Information($"Nothing to undo to for this restore: {capture.Message}");
+            undoNote = " RePlate couldn't read what your plate had, so this one can't be undone.";
             return;
         }
         // Undoing is a restore too, so what it replaces becomes the new undo, and pressing it again redoes.
-        before.Name = store.UndoFor(owner)?.Id == preset!.Id ? "your plate before the undo" : $"your plate before \"{preset.Name}\"";
-        store.SetUndo(before);
+        before.Name = store.IsUndo(preset.Id) ? "your plate before the undo" : $"your plate before \"{preset.Name}\"";
+        undo = before;
+    }
+
+    // Only once something is saved, so a restore that's cancelled or fails doesn't push out an undo worth having.
+    private void KeepUndo()
+    {
+        if (undo == null) return;
+        store.AddUndo(undo);
         store.Save();
+        undo = null;
+    }
+
+    // Between restores: notices when the player has saved or closed an editor RePlate left for them.
+    private void WatchReviews()
+    {
+        var now = DateTime.UtcNow;
+        if (now < nextWatch) return;
+        nextWatch = now + Pace;
+        foreach (var (id, name) in reviews.Waiting)
+        {
+            var which = Enum.Parse<PlatePart>(name);
+            if (Visible(which == PlatePart.Portrait ? PortraitWindow : DesignWindow))
+            {
+                closedSince.Remove(which);
+                // Edit Portrait stays open after Save, with nothing unsaved in it.
+                if (which == PlatePart.Portrait && PortraitEditor.Unsaved(owner) == false) KeepUndo();
+                continue;
+            }
+            var closed = now - (closedSince.TryGetValue(which, out var since) ? since : closedSince[which] = now);
+            if (closed < SavedDelay) continue;
+            // A save shows once the server has answered; until then it reads as before, so give it a while.
+            if (Fingerprint(which, owner) is not { } saved || closed < NotSavedDelay && !reviews.Changed(id, name, saved)) continue;
+            Settle(id, name, saved);
+        }
+    }
+
+    // The same at the start of a restore, when it has to be decided now.
+    private void SettleReviews()
+    {
+        foreach (var which in Enum.GetValues<PlatePart>())
+        {
+            if (Visible(which == PlatePart.Portrait ? PortraitWindow : DesignWindow) || Fingerprint(which, owner) is not { } saved) continue;
+            foreach (var (id, name) in reviews.Waiting.Where(w => w.Part == which.ToString())) Settle(id, name, saved);
+            reviews.DropOutdated(which.ToString(), saved);
+        }
+    }
+
+    private void Settle(Guid id, string which, string saved)
+    {
+        var kept = reviews.Settle(id, which, saved);
+        Plugin.Log.Information($"The {which.ToLowerInvariant()} left for review was {(kept ? "saved" : "not saved")}.");
+        if (kept) KeepUndo();
     }
 
     // The plate's edit menu lists Edit Portrait first and Edit Plate Design second.
@@ -211,21 +288,29 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
         savedBefore = null;
         if (Visible(Window))
         {
+            // Edit Portrait stays open after Save. When the player has saved what was left for them, close it and go on.
+            if (part == PlatePart.Portrait && reviews.IsWaiting(preset!.Id, part.ToString()) && PortraitEditor.Unsaved(owner) == false)
+            {
+                if (!asked) PortraitEditor.Close();
+                asked = true;
+                Wait(Pace);
+                return;
+            }
             Go(Step.WaitEditor);
             return;
         }
-        // Nothing to do when the plate already has it, or when it was put in for review and has been saved since.
-        var key = (preset!.Id, part);
-        if (Kept() is { Count: 0 } || reviewed.TryGetValue(key, out var before) && Fingerprint() is { } now && now != before)
+        SettleReviews();
+        // Nothing to do when the plate already has it, or still has what the player saved after looking it over.
+        var now = Fingerprint(part, owner);
+        if (Kept() is { Count: 0 } || now != null && reviews.IsDone(preset!.Id, part.ToString(), now))
         {
-            Plugin.Log.Information($"The {Name} is already done for \"{preset.Name}\".");
-            reviewed.Remove(key);
+            Plugin.Log.Information($"The {Name} is already done for \"{preset!.Name}\".");
             matched.Add(Name);
             NextOrFinish();
             return;
         }
         // What the plate has saved now, before the editor starts changing it.
-        savedBefore = Fingerprint();
+        savedBefore = now;
         var menu = Addon("CharaCardEditMenu");
         if (menu == null) return;
         var list = Clicks.FirstList(menu);
@@ -278,18 +363,18 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
             Stop($"{check.Message} {Editor} is left open; nothing was saved.");
             return;
         }
-        // Shared plates always stop here so the player has the last look; so do your own with the setting on.
-        if (pauseBeforeSave() || preset!.Imported)
+        // Shared plates always stop here so the player has the last look, and so does a portrait made on another body,
+        // which frames differently, or one the game warns about; so do your own with the setting on.
+        var body = Plugin.PlayerState;
+        var otherBody = part == PlatePart.Portrait && preset!.MadeOnOtherBody(body.Race.RowId, body.Tribe.RowId, (byte)body.Sex);
+        if (pauseBeforeSave() || preset!.Imported || otherBody || !check.Clean)
         {
-            if (savedBefore != null) reviewed[(preset!.Id, part)] = savedBefore;
+            if (savedBefore != null) reviews.Begin(preset!.Id, part.ToString(), savedBefore, parts.Count == 0);
+            closedSince.Remove(part);
             var rest = parts.Count > 0 ? " Once it's saved, press Restore again for the design." : "";
             var message = preset!.Imported ? SharedMessage() : check.Message;
-            Finish(new ApplyResult(true, $"{message}{rest}", false));
-            return;
-        }
-        if (!check.Clean)
-        {
-            Stop($"{check.Message} {Editor} is left open; nothing was saved.");
+            if (otherBody && !preset.Imported) message += " It was made on a different race or gender, so check the framing.";
+            Finish(new ApplyResult(true, $"{message}{rest}{undoNote}", false));
             return;
         }
         Go(Step.Save);
@@ -312,14 +397,34 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
             Wait(TimeSpan.FromMilliseconds(250));
             return;
         }
+        // One more look in the same frame as the click: still your own plate, the same values, and nothing the game warns about.
+        if (Unready() is { } problem)
+        {
+            Stop($"{problem} {Editor} is left open; nothing was saved.");
+            return;
+        }
         if (!Clicks.Button(save, number))
         {
             Plugin.Log.Information($"{Editor} save button: {Clicks.Describe(save)}");
             Stop($"{Editor}'s Save button wasn't available. Nothing was saved.");
             return;
         }
+        KeepUndo();
         // Edit Plate Design closes itself after saving.
         Go(part == PlatePart.Portrait ? Step.WaitSaved : Step.WaitClose);
+    }
+
+    // Why this mustn't be saved right now, or null.
+    private string? Unready()
+    {
+        if (part == PlatePart.Portrait)
+        {
+            var check = portraits.Verify(preset!, owner);
+            return check.Clean ? null : check.Message;
+        }
+        if (PlateReader.GetOwnCard(owner, out var card) is { } problem) return problem;
+        var differences = DesignEditor.Differences(card, preset!.Design!);
+        return differences.Count == 0 ? null : $"The design changed before it was saved: {string.Join(", ", differences)}.";
     }
 
     private void Close()
@@ -362,7 +467,7 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
     }
 
     // What the plate has saved for this part, as text, to notice when the player saves after a review.
-    private string? Fingerprint()
+    private static string? Fingerprint(PlatePart part, ulong owner)
     {
         if (PlateReader.GetOwnCard(owner, out var card) != null) return null;
         if (part == PlatePart.Portrait)
@@ -399,7 +504,7 @@ public sealed unsafe class PlateRestore(PortraitEditor portraits, DesignEditor d
             _ => $"{char.ToUpperInvariant(done[0][0])}{done[0][1..]} restored and saved" +
                  (matched.Count > 0 ? $"; the {matched[0]} already matched." : "."),
         };
-        Finish(new ApplyResult(true, message, true));
+        Finish(new ApplyResult(true, done.Count > 0 ? message + undoNote : message, undoNote.Length == 0 || done.Count == 0));
     }
 
     private void NextPart(Step first)

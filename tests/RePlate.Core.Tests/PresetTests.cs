@@ -9,7 +9,7 @@ public class PresetTests : IDisposable
 
     public void Dispose()
     {
-        if (File.Exists(path)) File.Delete(path);
+        foreach (var file in Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(path) + "*")) File.Delete(file);
     }
 
     internal static PortraitSettings Portrait(ushort pose = 50) => new()
@@ -122,21 +122,104 @@ public class PresetTests : IDisposable
         Assert.Equal("{ broken", File.ReadAllText(path));
     }
 
+    private static PlatePreset Different(ulong owner, string name, ushort pose)
+    {
+        var preset = Preset(owner, name, DateTimeOffset.UnixEpoch);
+        preset.Portrait = Portrait(pose);
+        return preset;
+    }
+
     [Fact]
-    public void EachCharacterKeepsOneUndoAcrossAReload()
+    public void EachCharacterKeepsTheirLastFewUndosAcrossAReload()
     {
         var store = new PresetStore(path);
-        store.Add(Preset(1, "Raid night", DateTimeOffset.UnixEpoch));
-        store.SetUndo(Preset(1, "Before raid night", DateTimeOffset.UnixEpoch));
-        store.SetUndo(Preset(1, "Before casual", DateTimeOffset.UnixEpoch));
-        store.SetUndo(Preset(2, "The alt's", DateTimeOffset.UnixEpoch));
+        for (ushort i = 1; i <= PresetStore.UndoKept + 2; i++) store.AddUndo(Different(1, $"Before {i}", i));
+        store.AddUndo(Different(2, "The alt's", 1));
         store.Save();
 
         var loaded = new PresetStore(path);
-        Assert.Equal("Before casual", loaded.UndoFor(1)?.Name);
+        Assert.Equal(["Before 7", "Before 6", "Before 5", "Before 4", "Before 3"], loaded.UndoHistory(1).Select(p => p.Name));
+        Assert.Equal("Before 7", loaded.UndoFor(1)?.Name);
         Assert.Equal("The alt's", loaded.UndoFor(2)?.Name);
         Assert.Null(loaded.UndoFor(3));
-        Assert.Single(loaded.For(1));
+        Assert.Empty(loaded.For(1));
+    }
+
+    [Fact]
+    public void UndoingAndRedoingKeepsBothPlatesAndTheOlderOnes()
+    {
+        var store = new PresetStore(path);
+        store.AddUndo(Different(1, "Oldest", 1));
+        var before = Different(1, "Before the restore", 2);
+        store.AddUndo(before);
+
+        // Undoing puts pose 2 back and keeps pose 3, which it replaced; redoing does the opposite.
+        store.AddUndo(Different(1, "Restored", 3));
+        Assert.Equal(["Restored", "Before the restore", "Oldest"], store.UndoHistory(1).Select(p => p.Name));
+        store.AddUndo(Different(1, "Before the restore, again", 2));
+        Assert.Equal(["Before the restore, again", "Restored", "Oldest"], store.UndoHistory(1).Select(p => p.Name));
+        Assert.False(store.IsUndo(before.Id));
+    }
+
+    [Fact]
+    public void TheSameSetupIsRecognisedWhateverItsNameOrDecorationOrder()
+    {
+        var a = Preset(1, "One", DateTimeOffset.UnixEpoch);
+        var b = Preset(1, "Two", DateTimeOffset.UnixEpoch);
+        b.Design = b.Design! with { Decorations = [265, 21, 4, 262] };
+        Assert.True(PresetRules.SameSetup(a, b));
+
+        b.Design = b.Design with { InvertPortraitPlacement = false };
+        Assert.False(PresetRules.SameSetup(a, b));
+        b.Design = null;
+        Assert.False(PresetRules.SameSetup(a, b));
+    }
+
+    [Fact]
+    public void ADamagedLibraryCanGoBackToTheCopyBeforeIt()
+    {
+        var store = new PresetStore(path);
+        store.Add(Preset(1, "First", DateTimeOffset.UnixEpoch));
+        store.Save();
+        store.Add(Preset(1, "Second", DateTimeOffset.UnixEpoch));
+        store.Save();
+        File.WriteAllBytes(path, new byte[200]);
+
+        var damaged = new PresetStore(path);
+        Assert.False(damaged.CanWrite);
+        Assert.Equal(1, damaged.RecoverableCount);
+        Assert.True(damaged.Recover());
+        Assert.True(damaged.CanWrite);
+        Assert.Null(damaged.Error);
+        Assert.Equal("First", Assert.Single(new PresetStore(path).For(1)).Name);
+        Assert.Single(Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(path) + ".damaged-*"));
+        Assert.Single(PresetStore.Read(File.ReadAllText(path + ".bak")));
+    }
+
+    [Fact]
+    public void ALibraryFromANewerVersionIsNotReplacedByAnOlderCopy()
+    {
+        var store = new PresetStore(path);
+        store.Add(Preset(1, "First", DateTimeOffset.UnixEpoch));
+        store.Save();
+        store.Save();
+        File.WriteAllText(path, """{ "Version": 2, "Presets": [] }""");
+
+        var newer = new PresetStore(path);
+        Assert.Null(newer.RecoverableCount);
+        Assert.False(newer.Recover());
+        Assert.Contains("newer", newer.Error);
+        Assert.Equal("""{ "Version": 2, "Presets": [] }""", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AnotherBodyIsNoticed()
+    {
+        var preset = Preset(1, "Before the Fantasia", DateTimeOffset.UnixEpoch);
+        (preset.Race, preset.Tribe, preset.Sex) = (5, 10, 1);
+        Assert.False(preset.MadeOnOtherBody(5, 10, 1));
+        Assert.True(preset.MadeOnOtherBody(5, 9, 1));
+        Assert.True(preset.MadeOnOtherBody(5, 10, 0));
     }
 
     [Fact]
@@ -145,7 +228,7 @@ public class PresetTests : IDisposable
         var store = new PresetStore(path);
         var plate = Preset(1, "Raid night", DateTimeOffset.UnixEpoch);
         store.Add(plate);
-        store.SetUndo(Preset(1, "Before raid night", DateTimeOffset.UnixEpoch));
+        store.AddUndo(Preset(1, "Before raid night", DateTimeOffset.UnixEpoch));
 
         var backup = PresetStore.Write(store.All());
 

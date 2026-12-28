@@ -67,7 +67,7 @@ public class BackupTests : IDisposable
     }
 
     [Fact]
-    public void ImportingGivesEverythingToThisCharacter()
+    public async Task ImportingGivesEverythingToThisCharacter()
     {
         var files = new ImageFiles(Path.Combine(folder, "to"));
         var store = new PresetStore(Path.Combine(folder, "plates.json"));
@@ -80,7 +80,9 @@ public class BackupTests : IDisposable
         sameIdAsMain.Id = mains.Id;
         var backup = new BackupContents([mine, theirs, sameIdAsMain], new() { [theirs.Id] = Png(10) });
 
-        var result = LibraryBackup.AddTo(store, files, backup, 2);
+        var plan = LibraryBackup.Plan(store, files, backup, 2);
+        await plan.SavePicturesAsync(files, TestContext.Current.CancellationToken);
+        var result = plan.AddTo(store);
 
         Assert.Equal(new BackupImport(2, 1), result);
         var alt = store.For(2);
@@ -143,5 +145,110 @@ public class BackupTests : IDisposable
         Assert.Equal(PresetKind.Portrait, preset.Kind);
         Assert.Equal((byte)19, preset.ClassJob);
         Assert.Null(preset.Design);
+    }
+
+    private static BackupImport Import(PresetStore store, ImageFiles files, MemoryStream zip, ulong? owner)
+    {
+        zip.Position = 0;
+        return LibraryBackup.Plan(store, files, LibraryBackup.Read(zip), owner).AddTo(store);
+    }
+
+    [Fact]
+    public async Task ImportingTwiceOnAnAltAddsNothingNew()
+    {
+        var files = new ImageFiles(folder);
+        var store = new PresetStore(Path.Combine(folder, "plates.json"));
+        var mains = Plate(1, "Raid night");
+        store.Add(mains);
+        var zip = await Export([mains], files);
+
+        Assert.Equal(new BackupImport(1, 0), Import(store, files, zip, 2));
+        Assert.Equal(new BackupImport(0, 1), Import(store, files, zip, 2));
+        Assert.Single(store.For(2));
+        Assert.Single(store.For(1));
+    }
+
+    [Fact]
+    public async Task ABackupOfEveryCharacterCanGoBackToEachOfThem()
+    {
+        var files = new ImageFiles(folder);
+        var zip = await Export([Plate(1, "Main"), Plate(2, "Alt"), Plate(2, "Alt's portrait", PresetKind.Portrait)], files);
+        var store = new PresetStore(Path.Combine(folder, "new pc.json"));
+
+        Assert.Equal(new BackupImport(3, 0), Import(store, files, zip, null));
+
+        Assert.Equal("Main", Assert.Single(store.All(1)).Name);
+        Assert.Equal(2, store.All(2).Count);
+        Assert.Equal(new BackupImport(0, 3), Import(store, files, zip, null));
+    }
+
+    [Fact]
+    public async Task AMissingPictureIsPutBack()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var files = new ImageFiles(folder);
+        var store = new PresetStore(Path.Combine(folder, "plates.json"));
+        var plate = Plate(1, "Raid night");
+        store.Add(plate);
+        await files.SaveAsync(plate.Id, Png(20), token);
+        var zip = await Export([plate], files);
+        files.Delete(plate.Id);
+
+        var plan = LibraryBackup.Plan(store, files, LibraryBackup.Read(zip), 1);
+        await plan.SavePicturesAsync(files, token);
+
+        Assert.Equal(new BackupImport(0, 1, 1), plan.AddTo(store));
+        Assert.Equal(Png(20), await ImageFiles.ReadAsync(files.PathFor(plate.Id), token));
+    }
+
+    [Fact]
+    public async Task ADamagedPictureDoesntStopAnExport()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var files = new ImageFiles(folder);
+        var good = Plate(1, "Good");
+        var bad = Plate(1, "Bad");
+        await files.SaveAsync(good.Id, Png(20), token);
+        await File.WriteAllBytesAsync(files.PathFor(bad.Id), [], token);
+
+        var zip = new MemoryStream();
+        Assert.Equal(1, await LibraryBackup.ExportAsync(zip, [bad, good], files, token));
+        zip.Position = 0;
+
+        var backup = LibraryBackup.Read(zip);
+        Assert.Equal(2, backup.Presets.Count);
+        Assert.Equal(good.Id, Assert.Single(backup.Pictures).Key);
+    }
+
+    [Fact]
+    public async Task PicturesPastTheLimitAreLeftOut()
+    {
+        var files = new ImageFiles(folder);
+        var first = Plate(1, "First");
+        var second = Plate(1, "Second");
+        await files.SaveAsync(first.Id, Png(20), TestContext.Current.CancellationToken);
+        await files.SaveAsync(second.Id, Png(20), TestContext.Current.CancellationToken);
+
+        var backup = LibraryBackup.Read(await Export([first, second], files), maxPictureBytes: 60);
+
+        Assert.Equal(first.Id, Assert.Single(backup.Pictures).Key);
+        Assert.Equal(1, backup.PicturesLeftOut);
+    }
+
+    [Fact]
+    public async Task ValuesNoPlateCouldHaveAreRefused()
+    {
+        var files = new ImageFiles(folder);
+        var far = Plate(1, "Far");
+        far.Portrait = far.Portrait! with { CameraPosition = [9999, 0, 0, 0] };
+        var nameless = Plate(1, "x");
+        nameless.Name = null!;
+        var noKind = Plate(1, "x", (PresetKind)7);
+
+        foreach (var preset in new[] { far, nameless, noKind })
+        {
+            var zip = await Export([preset], files);
+            Assert.Throws<InvalidDataException>(() => LibraryBackup.Read(zip));
+        }
     }
 }

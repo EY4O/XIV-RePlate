@@ -39,7 +39,7 @@ public sealed class ImportPopup(Plugin plugin)
             code = ImGui.GetClipboardText() ?? "";
             Read();
         }
-        if (problem.Length > 0) ImGui.TextColored(Theme.Warning, problem);
+        if (problem.Length > 0) Ui.Notice(problem, Tone.Warning);
 
         if (preview is { } shared)
         {
@@ -69,7 +69,8 @@ public sealed class ImportPopup(Plugin plugin)
                 // A different body can put the camera somewhere else; a code without one might be from anyone.
                 if (shared.Race == 0)
                     ImGui.TextWrapped("If it was made on a different race or gender, the camera may need adjusting.");
-                else if (shared.Race != Plugin.PlayerState.Race.RowId || shared.Sex != (byte)Plugin.PlayerState.Sex)
+                else if (shared.Race != Plugin.PlayerState.Race.RowId || shared.Tribe != Plugin.PlayerState.Tribe.RowId ||
+                         shared.Sex != (byte)Plugin.PlayerState.Sex)
                     ImGui.TextWrapped("It was made on a different race or gender, so the camera may need adjusting.");
             }
         }
@@ -81,10 +82,18 @@ public sealed class ImportPopup(Plugin plugin)
             var label = preview?.Kind == PresetKind.Portrait ? "Add to my portraits" : "Add to my plates";
             if (Theme.PrimaryButton(label) && preview != null)
             {
-                added = ShareCode.ToPreset(preview, owner);
-                plugin.Store.Add(added);
-                plugin.Store.Save();
-                ImGui.CloseCurrentPopup();
+                var preset = ShareCode.ToPreset(preview, owner);
+                plugin.Store.Add(preset);
+                if (plugin.Store.Save())
+                {
+                    added = preset;
+                    ImGui.CloseCurrentPopup();
+                }
+                else
+                {
+                    plugin.Store.Remove(preset.Id);
+                    problem = plugin.Store.Error ?? "It couldn't be saved.";
+                }
             }
         }
         ImGui.SameLine();

@@ -54,7 +54,7 @@ public sealed unsafe class PortraitEditor
         view->ExportPortraitData(&before);
         var current = PortraitData.FromGame(before, before.BannerBg, state->BannerEntry.BannerFrame, state->BannerEntry.BannerDecoration);
 
-        var missing = Unavailable(state, portrait);
+        var missing = Unavailable(state, portrait, preset.Imported);
         kept = "";
         if (!preset.Imported && gearset < 0 && Refusal(missing, portrait) is { } refusal) return new(false, refusal);
         if (missing.Count > 0)
@@ -71,6 +71,12 @@ public sealed unsafe class PortraitEditor
         var sliderOk = new bool[sliders.Length];
         for (var i = 0; i < sliders.Length; i++)
             sliderOk[i] = sliders[i] != null && sliders[i]->Value == currentValues[i];
+        // A slider that shows the current value correctly also knows how far it goes; nothing past that is let in.
+        var values = SliderValues(portrait);
+        for (var i = 0; i < sliders.Length; i++)
+            if (sliderOk[i] && sliders[i]->MaxValue > sliders[i]->MinValue && values[i] != currentValues[i] &&
+                (values[i] < sliders[i]->MinValue || values[i] > sliders[i]->MaxValue))
+                return new(false, $"This portrait's {SliderNames[i]} is outside what Edit Portrait allows, so nothing was changed.");
         var sets = Datasets(state);
         var currentIds = ListIds(current);
         var listOk = new bool[sets.Length];
@@ -86,7 +92,6 @@ public sealed unsafe class PortraitEditor
         state->SetFrame(portrait.Frame);
         state->SetAccent(portrait.Accent);
 
-        var values = SliderValues(portrait);
         for (var i = 0; i < sliders.Length; i++)
             if (sliderOk[i]) sliders[i]->SetValue(values[i], false);
         var ids = ListIds(portrait);
@@ -303,15 +308,20 @@ public sealed unsafe class PortraitEditor
 
     // The lists (background, frame, accent, pose, expression) whose saved choice this character can't pick, and why.
     // A choice has to be in the editor's own list and pass the game's unlock check for it (as HaselTweaks checks).
-    private static List<(int List, bool OtherJob)> Unavailable(AgentBannerEditorState* state, PortraitSettings portrait)
+    private static List<(int List, bool OtherJob)> Unavailable(AgentBannerEditorState* state, PortraitSettings portrait, bool shared)
     {
         var sets = Datasets(state);
         var ids = ListIds(portrait);
         var result = new List<(int, bool)>();
         for (var i = 0; i < sets.Length; i++)
         {
-            // Zero means none, which the lists don't carry.
-            if (ids[i] == 0) continue;
+            // Zero means none, which the lists don't carry. There's always a background, though, so none from someone
+            // else's code can't be picked.
+            if (ids[i] == 0)
+            {
+                if (i == 0 && shared) result.Add((i, false));
+                continue;
+            }
             var entry = Find(sets[i], ids[i]);
             var listed = entry != null;
             var unlocked = Condition(i, ids[i]) is { } condition && ConditionUnlocked(condition);
@@ -409,6 +419,16 @@ public sealed unsafe class PortraitEditor
         a->AmbientLightingColorRedSlider, a->AmbientLightingColorGreenSlider, a->AmbientLightingColorBlueSlider,
         a->AmbientLightingBrightnessSlider,
     };
+
+    // In the same order as Sliders, for messages.
+    private static readonly string[] SliderNames =
+    [
+        "camera zoom", "rotation",
+        "light red", "light green", "light blue",
+        "light brightness", "light vertical angle", "light horizontal angle",
+        "ambient light red", "ambient light green", "ambient light blue",
+        "ambient light brightness",
+    ];
 
     private static int[] SliderValues(PortraitSettings p) =>
     [

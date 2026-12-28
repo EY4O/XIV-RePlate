@@ -5,9 +5,11 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using RePlate.Core.Images;
 
@@ -35,6 +37,7 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
     private bool dragging;
     private Guid selected;
     private string message = "";
+    private bool messageShown;
     private bool missing;
     private bool isCropped;
 
@@ -82,6 +85,9 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
     public void Draw(bool canEdit)
     {
         if (selected == Guid.Empty) return;
+        // A saved picture leads, with its buttons under it. While one is being cropped, the buttons and what to do come first.
+        messageShown = false;
+        if (unsaved == null) DrawPicture();
         using (ImRaii.Disabled(Busy || !canEdit))
         {
             if (ImGui.Button(missing ? "Attach PNG..." : "Replace with PNG..."))
@@ -93,7 +99,7 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
                 });
             }
             ImGui.SameLine();
-            if (Step("Capture game view", unsaved == null)) StartCapture();
+            if (Step("Capture game view", unsaved == null && missing)) StartCapture();
             guide?.Mark(GuideTarget.Capture);
         }
         Ui.TipAlways("Takes a picture of the whole game screen. With your plate open, RePlate suggests its area to crop.");
@@ -113,8 +119,8 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
             if (ImGui.Button("Discard")) Run("Loading picture...", token => LoadAsync(selected, null, token));
             ImGui.TextDisabled(crop is { } size ? $"Selection {size.Width} x {size.Height}. Drag on the picture to change it." : "Drag on the picture to pick an area.");
         }
-        if (message.Length > 0) ImGui.TextWrapped(message);
-        DrawPicture();
+        if (message.Length > 0 && !messageShown) Ui.Note(message);
+        if (unsaved != null) DrawPicture();
     }
 
     public void DrawDialog() => dialog.Draw();
@@ -122,15 +128,40 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
     // The accent moves along as you go: capture, then crop, then use it.
     private static bool Step(string label, bool next) => next ? Theme.PrimaryButton(label) : ImGui.Button(label);
 
+    // Where the picture goes when there isn't one, or while it loads.
+    private void DrawEmpty()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        var min = ImGui.GetCursorScreenPos();
+        var size = new Vector2(ImGui.GetContentRegionAvail().X, 90 * scale);
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(min, min + size, ImGui.GetColorU32(Theme.Card), 6 * scale);
+        draw.AddRect(min, min + size, ImGui.GetColorU32(Theme.Edge), 6 * scale);
+        var text = message.Length > 0 && ImGui.CalcTextSize(message).X < size.X - 16 * scale;
+        Ui.Icon(draw, Busy ? FontAwesomeIcon.HourglassHalf : FontAwesomeIcon.Image, min + size / 2 - new Vector2(0, text ? 12 * scale : 0), Theme.Muted, 1.5f);
+        if (text) Ui.CenteredLines(new Vector2(min.X + size.X / 2, min.Y + size.Y - 30 * scale), message, size.X);
+        ImGui.Dummy(size);
+        messageShown = text;
+    }
+
     private void DrawPicture()
     {
-        if (picture == null) return;
-        var room = ImGui.GetContentRegionAvail();
+        if (picture == null)
+        {
+            DrawEmpty();
+            return;
+        }
+        // Up to half the window, so what's saved shows under it; the whole of it while there's something to crop.
+        var height = ImGui.GetWindowHeight();
+        var room = new Vector2(ImGui.GetContentRegionAvail().X,
+            unsaved != null ? Math.Max(ImGui.GetContentRegionAvail().Y, height * 0.6f) : Math.Max(180 * ImGuiHelpers.GlobalScale, height * 0.42f));
         var scale = Math.Min(1f, Math.Min(Math.Max(1, room.X) / picture.Width, Math.Max(1, room.Y) / picture.Height));
         var size = picture.Size * scale;
         ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (room.X - size.X) / 2));
         var origin = ImGui.GetCursorScreenPos();
-        ImGui.Image(picture.Handle, size);
+        var rounding = unsaved == null ? 6 * ImGuiHelpers.GlobalScale : 0;
+        ImGui.GetWindowDrawList().AddImageRounded(picture.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, rounding);
+        ImGui.Dummy(size);
         if (unsaved == null || Busy) return;
 
         // An invisible button takes the drag so it doesn't move the window.

@@ -53,8 +53,8 @@ public sealed class Guide(Plugin plugin, Tour tour)
         new(GuideTarget.UsePicture, "Keep it as this plate's tile.",
             "Happy with it? Press Use this picture."),
         new(GuideTarget.Restore, "Puts this plate back on your character.",
-            "Restore puts a saved plate back: the portrait, then the design, each checked and saved. Parts that already " +
-            "match are skipped. Try it now, or skip this step."),
+            "Restore puts a saved plate back: the portrait first, for you to look over and Save, then the design when you " +
+            "press Restore again. Parts that already match are skipped. Undo goes back. Try it now, or skip this step."),
         new(null, "", "That's everything. Replay this tour any time from the welcome guide (/replate welcome)."),
     ];
 
@@ -118,9 +118,7 @@ public sealed class Guide(Plugin plugin, Tour tour)
         // Taken now: the buttons below can end the tour while this frame is still being drawn.
         var step = Math.Min(Current, Steps.Length - 1);
         var last = step == Steps.Length - 1;
-        using (ImRaii.PushColor(ImGuiCol.Text, Theme.AccentText))
-            ImGui.TextUnformatted(last ? "Guided tour: done" : $"Guided tour: step {step + 1} of {Steps.Length - 1}");
-        ImGui.SameLine();
+        Ui.Notice((last ? "Guided tour: done. " : $"Guided tour, step {step + 1} of {Steps.Length - 1}. ") + Steps[step].Bar, Tone.Accent);
         if (last)
         {
             if (ImGui.SmallButton("Finish")) End();
@@ -131,8 +129,6 @@ public sealed class Guide(Plugin plugin, Tour tour)
             ImGui.SameLine();
             if (ImGui.SmallButton("End tour")) End();
         }
-        ImGui.TextWrapped(Steps[step].Bar);
-        ImGui.Separator();
     }
 
     /// <summary>Call straight after drawing a button: if it's the one to press next, it gets the ring and the bubble.</summary>

@@ -18,9 +18,6 @@ public static class ShareCode
     public const string Prefix = "RePlate1:";
     private const int MaxCodeLength = 4000;
     private const int MaxJsonBytes = 16 * 1024;
-    private const int MaxDecorations = 8;
-    // Camera and head/eye numbers are small; anything far outside this didn't come from the game.
-    private const float MaxVector = 100f;
 
     private static readonly JsonSerializerOptions Options = new();
 
@@ -106,20 +103,7 @@ public static class ShareCode
         };
     }
 
-    private static bool Sensible(SharedPlate shared)
-    {
-        if (shared.Portrait == null && shared.Design == null) return false;
-        if (!Enum.IsDefined(shared.Kind) || shared.Kind == PresetKind.Portrait && (shared.Portrait == null || shared.Design != null))
-            return false;
-        if (shared.Sex > 1 || shared.Race > 100 || shared.Tribe > 100) return false;
-        if (shared.Portrait is { } p)
-        {
-            if (!p.IsValid()) return false;
-            if (p.CameraPosition.Concat(p.CameraTarget).Concat(p.HeadDirection).Concat(p.EyeDirection).Any(v => Math.Abs(v) > MaxVector))
-                return false;
-            if (Math.Abs(p.AnimationProgress) > 100_000) return false;
-        }
-        if (shared.Design is { } d && (d.Decorations == null || d.Decorations.Length > MaxDecorations)) return false;
-        return true;
-    }
+    // The name can be missing from a code made by hand, whatever its type says.
+    private static bool Sensible(SharedPlate shared) =>
+        shared.Name is not null && PresetRules.Sensible(shared.Kind, shared.Race, shared.Tribe, shared.Sex, shared.Portrait, shared.Design);
 }

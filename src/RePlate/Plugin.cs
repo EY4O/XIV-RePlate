@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
@@ -36,6 +35,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PlateImages images;
     private readonly PlateImages portraitImages;
     private readonly Thumbnails thumbnails;
+    private readonly PlatesTab plates;
+    private readonly PortraitsTab portraits;
     private readonly SettingsWindow settings;
     private readonly WelcomeWindow welcome;
     private DateTime? dirtySince;
@@ -65,7 +66,9 @@ public sealed class Plugin : IDalamudPlugin
         portraitImages = new PlateImages(Pictures, () => Framework.RunOnFrameworkThread(PortraitEditor.Window), PortraitGuide, "portrait");
         thumbnails = new Thumbnails(Pictures);
 
-        MainWindow = new MainWindow(this, new PlatesTab(this, images), new PortraitsTab(this, portraitImages, thumbnails));
+        plates = new PlatesTab(this, images, thumbnails);
+        portraits = new PortraitsTab(this, portraitImages, thumbnails);
+        MainWindow = new MainWindow(this, plates, portraits);
         settings = new SettingsWindow(this);
         welcome = new WelcomeWindow(this);
         windows.AddWindow(MainWindow);
@@ -148,8 +151,9 @@ public sealed class Plugin : IDalamudPlugin
             Store.Save();
             Log.Information($"Imported {presets.Count} plates from the old library" + (skipped > 0 ? $"; {skipped} couldn't be read." : "."));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex)
         {
+            // Whatever is wrong with the old file, RePlate still has to start.
             Log.Warning(ex, "Couldn't import the old RePlate library");
         }
     }
@@ -166,14 +170,38 @@ public sealed class Plugin : IDalamudPlugin
     {
         images.Update();
         portraitImages.Update();
-        Designs.Update();
-        Restore.Update();
-        GearsetRun.Update();
+        try
+        {
+            Designs.Update();
+            Restore.Update();
+            GearsetRun.Update();
+        }
+        catch (Exception ex)
+        {
+            // Nothing may go on clicking after something this unexpected.
+            Log.Error(ex, "A run failed and was stopped");
+            StopAll("Something went wrong, so RePlate stopped. Check the open editor before you save; details are in /xllog.");
+        }
+        if (!MainWindow.IsOpen) AnnounceResults();
         if (dirtySince is { } since && DateTime.UtcNow - since >= SaveDelay)
         {
             dirtySince = null;
             Configuration.Save();
         }
+    }
+
+    // With the window closed there's nowhere to see how a run ended, so chat says it. The tab still shows it later.
+    private void AnnounceResults()
+    {
+        if (Designs.TakeResult() is { } design) Announce(design, plates.ShowResult);
+        if (Restore.TakeResult() is { } restored) Announce(restored, plates.ShowResult);
+        if (GearsetRun.TakeResult() is { } gearsets) Announce(gearsets, portraits.ShowResult);
+    }
+
+    private static void Announce(ApplyResult result, Action<ApplyResult> show)
+    {
+        ChatGui.Print(result.Message, "RePlate");
+        show(result);
     }
 
     private void OnCommand(string command, string args)

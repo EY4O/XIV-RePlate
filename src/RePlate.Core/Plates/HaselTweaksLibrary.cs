@@ -99,16 +99,18 @@ public static class HaselTweaksLibrary
     }
 
     /// <summary>
-    /// Adds the portraits to this character. One this character already has, the same down to the last setting, is
-    /// left out, so bringing them over twice adds nothing new. Changes the store, so run it where the store is used.
+    /// Works out what bringing the portraits over to this character adds. One it already has, the same down to the last
+    /// setting, is left out, so bringing them over twice adds nothing new. Reads the store, so run it where that's used.
     /// </summary>
-    public static BackupImport AddTo(PresetStore store, ImageFiles files, BackupContents found, ulong owner)
+    public static ImportPlan Plan(PresetStore store, BackupContents found, ulong owner)
     {
         var here = store.For(owner, PresetKind.Portrait)
             .Where(p => p.Portrait != null)
             .Select(p => HaselTweaksCode.Encode(p.Portrait!))
             .ToHashSet();
-        int added = 0, alreadyHere = 0;
+        var adding = new List<PlatePreset>();
+        var pictures = new List<(Guid, byte[])>();
+        var alreadyHere = 0;
         foreach (var preset in found.Presets)
         {
             if (!here.Add(HaselTweaksCode.Encode(preset.Portrait!)))
@@ -119,11 +121,10 @@ public static class HaselTweaksLibrary
             var haselId = preset.Id;
             preset.Id = Guid.NewGuid();
             preset.Owner = owner;
-            if (found.Pictures.TryGetValue(haselId, out var png)) files.Save(preset.Id, png);
-            store.Add(preset);
-            added++;
+            if (found.Pictures.TryGetValue(haselId, out var png)) pictures.Add((preset.Id, png));
+            adding.Add(preset);
         }
-        return new BackupImport(added, alreadyHere);
+        return new ImportPlan(adding, pictures, alreadyHere);
     }
 
     private static bool Child(JsonElement element, string name, out JsonElement child)

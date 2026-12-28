@@ -252,7 +252,8 @@ public sealed unsafe class DesignEditor
 
     private void Finish(ApplyResult result)
     {
-        if (target != null) Plugin.Log.Information($"Design apply ended after {clicks} clicks: {result.Message}");
+        if (target == null) return;
+        Plugin.Log.Information($"Design apply ended after {clicks} clicks: {result.Message}");
         target = null;
         if (quiet) Last = result;
         else finished = result;

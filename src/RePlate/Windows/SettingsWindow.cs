@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.Components;
 using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Utility;
@@ -42,7 +43,8 @@ public sealed class SettingsWindow : ThemedWindow
             if (grid.Success)
                 changed |= Row("Pause before saving",
                     "Restore puts the portrait or design in and stops with the editor open, so you can look it over and press " +
-                    "Save yourself. Press Restore again afterwards for the other part.",
+                    "Save yourself. Press Restore again afterwards for the other part. With this off RePlate presses Save, " +
+                    "except for shared plates and portraits made on another race or gender, which always stop for you.",
                     () => Checkbox("##pause", c.PauseBeforeSave, v => c.PauseBeforeSave = v));
             if (grid.Success)
                 changed |= Row("Button by your plate",
@@ -73,11 +75,16 @@ public sealed class SettingsWindow : ThemedWindow
                 if (c.UseTheme && !c.GameStyle)
                     changed |= Row("Accent colour", "The colour of main buttons, checkmarks and the selected tab.", () =>
                     {
-                        var names = Theme.Accents.Select(a => a.Name).ToArray();
-                        var index = Math.Max(0, Array.FindIndex(Theme.Accents, a => a.Choice == c.Accent));
-                        if (!ImGui.Combo("##accent", ref index, names)) return false;
-                        c.Accent = Theme.Accents[index].Choice;
-                        return true;
+                        foreach (var (choice, name, rgb) in Theme.Accents)
+                        {
+                            if (choice != Theme.Accents[0].Choice) ImGui.SameLine(0, 4 * ImGuiHelpers.GlobalScale);
+                            if (Swatch(name, Theme.Rgb(choice == AccentChoice.Custom ? c.CustomAccent : rgb), choice == c.Accent, choice == AccentChoice.Custom) && choice != c.Accent)
+                            {
+                                c.Accent = choice;
+                                return true;
+                            }
+                        }
+                        return false;
                     });
                 if (c.UseTheme && !c.GameStyle && c.Accent == AccentChoice.Custom)
                     changed |= Row("Custom colour", "Text on it turns dark or light by itself so it stays readable.", () =>
@@ -140,29 +147,51 @@ public sealed class SettingsWindow : ThemedWindow
             var plates = backup.Presets.Count(p => p.Kind == PresetKind.Plate);
             var portraits = backup.Presets.Count - plates;
             var characters = backup.Presets.Select(p => p.Owner).Distinct().Count();
-            ImGui.TextWrapped($"This backup has {plates} plate{(plates == 1 ? "" : "s")} and {portraits} portrait" +
-                              $"{(portraits == 1 ? "" : "s")}, with {backup.Pictures.Count} picture{(backup.Pictures.Count == 1 ? "" : "s")}, " +
-                              $"from {characters} character{(characters == 1 ? "" : "s")}. They'll all be added to this character.");
+            // One that's all this character's own needs no choice of who gets it.
+            var others = backup.Presets.Any(p => p.Owner != owner);
+            Ui.Notice($"This backup has {plates} plate{(plates == 1 ? "" : "s")} and {portraits} portrait" +
+                      $"{(portraits == 1 ? "" : "s")}, with {backup.Pictures.Count} picture{(backup.Pictures.Count == 1 ? "" : "s")}, " +
+                      $"from {characters} character{(characters == 1 ? "" : "s")}. Anything already here is left as it is." +
+                      (backup.PicturesLeftOut > 0 ? $" {backup.PicturesLeftOut} more pictures are too much to bring in at once." : ""), Tone.Info);
             using (ImRaii.Disabled(owner == 0 || !plugin.Store.CanWrite))
             {
                 if (Theme.PrimaryButton("Add to this character"))
                 {
-                    var contents = backup;
                     pending = null;
-                    Start("Adding...", Plugin.Framework.RunOnFrameworkThread(() =>
+                    Start("Adding...", AddAsync(() => LibraryBackup.Plan(plugin.Store, plugin.Pictures, backup, owner), ""));
+                }
+                Ui.TipAlways("Everything in it goes to the character you're on now.");
+                if (others)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.Button("Put back on their own characters"))
                     {
-                        var result = LibraryBackup.AddTo(plugin.Store, plugin.Pictures, contents, owner);
-                        plugin.Store.Save();
-                        return result.AlreadyHere > 0
-                            ? $"Added {result.Added}; {result.AlreadyHere} were already here."
-                            : $"Added {result.Added}.";
-                    }));
+                        pending = null;
+                        Start("Adding...", AddAsync(() => LibraryBackup.Plan(plugin.Store, plugin.Pictures, backup, null), ""));
+                    }
+                    Ui.TipAlways("Each goes to the character it was saved on, and shows when you log in there. For a new PC.");
                 }
             }
             ImGui.SameLine();
             if (ImGui.Button("Cancel")) pending = null;
         }
-        if (backupStatus.Length > 0) ImGui.TextDisabled(backupStatus);
+        if (backupStatus.Length > 0) Ui.Note(backupStatus);
+    }
+
+    // The library is only looked at and changed on the framework thread; the pictures are written in the background.
+    private async Task<string> AddAsync(Func<ImportPlan> plan, string where)
+    {
+        var adding = await Plugin.Framework.RunOnFrameworkThread(plan).ConfigureAwait(false);
+        var failed = await Task.Run(() => adding.SavePicturesAsync(plugin.Pictures, CancellationToken.None)).ConfigureAwait(false);
+        return await Plugin.Framework.RunOnFrameworkThread(() =>
+        {
+            var result = adding.AddTo(plugin.Store);
+            if (!plugin.Store.Save()) return plugin.Store.Error ?? "They couldn't be saved.";
+            return $"Added {result.Added}{where}" +
+                   (result.AlreadyHere > 0 ? $"; {result.AlreadyHere} {(result.AlreadyHere == 1 ? "was" : "were")} already here" : "") +
+                   (result.PicturesPutBack > 0 ? $", with {result.PicturesPutBack} missing picture{(result.PicturesPutBack == 1 ? "" : "s")} put back" : "") + "." +
+                   (failed > 0 ? $" {failed} picture{(failed == 1 ? "" : "s")} couldn't be written." : "");
+        }).ConfigureAwait(false);
     }
 
     private void Export(ulong? owner)
@@ -178,10 +207,22 @@ public sealed class SettingsWindow : ThemedWindow
             if (!ok) return;
             Start("Exporting...", Task.Run(async () =>
             {
-                await using (var file = File.Create(path + ".tmp"))
-                    await LibraryBackup.ExportAsync(file, presets, plugin.Pictures, CancellationToken.None);
-                File.Move(path + ".tmp", path, true);
-                return $"Saved {presets.Count} to {Path.GetFileName(path)}.";
+                var temporary = path + ".tmp";
+                try
+                {
+                    int leftOut;
+                    await using (var file = File.Create(temporary))
+                        leftOut = await LibraryBackup.ExportAsync(file, presets, plugin.Pictures, CancellationToken.None);
+                    File.Move(temporary, path, true);
+                    return $"Saved {presets.Count} to {Path.GetFileName(path)}." +
+                           (leftOut > 0 ? $" {leftOut} damaged picture{(leftOut == 1 ? " was" : "s were")} left out." : "");
+                }
+                catch
+                {
+                    try { File.Delete(temporary); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    throw;
+                }
             }));
         });
     }
@@ -211,23 +252,15 @@ public sealed class SettingsWindow : ThemedWindow
     {
         var count = found.Contents.Presets.Count;
         var pictures = found.Contents.Pictures.Count;
-        ImGui.TextWrapped($"HaselTweaks has {count} portrait{(count == 1 ? "" : "s")} saved, with {pictures} picture" +
-                          $"{(pictures == 1 ? "" : "s")}. They'll be added to this character's Portraits; any it already has " +
-                          "are left out." + (found.Unreadable > 0 ? $" {found.Unreadable} couldn't be read and stay behind." : ""));
+        Ui.Notice($"HaselTweaks has {count} portrait{(count == 1 ? "" : "s")} saved, with {pictures} picture" +
+                  $"{(pictures == 1 ? "" : "s")}. They'll be added to this character's Portraits; any it already has " +
+                  "are left out." + (found.Unreadable > 0 ? $" {found.Unreadable} couldn't be read and stay behind." : ""), Tone.Info);
         using (ImRaii.Disabled(owner == 0 || !plugin.Store.CanWrite))
         {
             if (Theme.PrimaryButton("Add to this character##hasel"))
             {
-                var contents = found.Contents;
                 pendingHasel = null;
-                Start("Adding...", Plugin.Framework.RunOnFrameworkThread(() =>
-                {
-                    var result = HaselTweaksLibrary.AddTo(plugin.Store, plugin.Pictures, contents, owner);
-                    plugin.Store.Save();
-                    return result.AlreadyHere > 0
-                        ? $"Added {result.Added} to Portraits; {result.AlreadyHere} were already here."
-                        : $"Added {result.Added} to Portraits.";
-                }));
+                Start("Adding...", AddAsync(() => HaselTweaksLibrary.Plan(plugin.Store, found.Contents, owner), " to Portraits"));
             }
         }
         ImGui.SameLine();
@@ -275,6 +308,21 @@ public sealed class SettingsWindow : ThemedWindow
         ImGui.TableNextColumn();
         ImGui.SetNextItemWidth(-1);
         return control();
+    }
+
+    // A round colour to pick, ringed when it's the one in use.
+    private static bool Swatch(string name, Vector4 colour, bool on, bool custom)
+    {
+        var size = ImGui.GetFrameHeight();
+        var center = ImGui.GetCursorScreenPos() + new Vector2(size / 2);
+        var pressed = ImGui.InvisibleButton($"##{name}", new Vector2(size));
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddCircleFilled(center, size * 0.32f, ImGui.GetColorU32(colour));
+        if (custom) Ui.Icon(draw, FontAwesomeIcon.EyeDropper, center, Theme.TextOn(colour), 0.5f);
+        if (on || ImGui.IsItemHovered())
+            draw.AddCircle(center, size * 0.45f, ImGui.GetColorU32(on ? ImGui.GetStyle().Colors[(int)ImGuiCol.Text] : Theme.Muted), 0, 1.5f * ImGuiHelpers.GlobalScale);
+        Ui.Tip(name);
+        return pressed;
     }
 
     private static bool Checkbox(string id, bool value, Action<bool> set)

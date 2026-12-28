@@ -77,4 +77,13 @@ public class ShareCodeTests
         Assert.Null(ShareCode.Decode(ShareCode.Prefix + new string('A', 5000), out var problem));
         Assert.Contains("too long", problem);
     }
+
+    [Fact]
+    public void ACodeWithoutANameIsRefusedRatherThanFailing()
+    {
+        var plate = Plate();
+        plate.Name = null!;
+        Assert.Null(ShareCode.Decode(ShareCode.Encode(plate), out var problem));
+        Assert.NotEqual("", problem);
+    }
 }

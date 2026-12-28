@@ -29,10 +29,13 @@ public sealed class GearsetRun(PortraitEditor portraits)
     private Step step;
     private bool reapplied;
     private bool triedList;
+    // The player has saved this one; settled is while nothing has changed since, so it can be closed for them.
     private bool pressedSave;
+    private bool settled;
     private bool closing;
+    private string review = "";
     private DateTime savedAt;
-    private string before = "";
+    private string? before;
     private DateTime stepStarted;
     private DateTime nextAction;
     private ApplyResult? finished;
@@ -77,7 +80,13 @@ public sealed class GearsetRun(PortraitEditor portraits)
 
     public void Update()
     {
-        if (preset == null || DateTime.UtcNow < nextAction) return;
+        if (preset == null) return;
+        if (GameState.Left(owner))
+        {
+            Stop("You left the area or logged out, so RePlate stopped.");
+            return;
+        }
+        if (DateTime.UtcNow < nextAction) return;
         var gearset = queue[index];
         var label = $"Gear set {index + 1} of {queue.Count} · {Title(gearset)}";
 
@@ -108,7 +117,16 @@ public sealed class GearsetRun(PortraitEditor portraits)
         {
             case Step.Open:
                 if (Visible("BannerEditor")) return;
-                before = Fingerprint(gearset.Id);
+                // Gear sets can be moved, renamed or deleted while this runs; only go on with the one that was ticked.
+                if (Find(gearset) is not { } current)
+                {
+                    Plugin.Log.Information($"{Title(gearset)} isn't there any more, so it was skipped.");
+                    notSaved.Add($"{Title(gearset)} (changed)");
+                    Go(Step.Next);
+                    return;
+                }
+                queue[index] = gearset = current;
+                before = Fingerprint(gearset);
                 // The Gear Set list's own Edit Portrait has been the reliable way in; the editor's opener is the fallback.
                 if (Gearsets.OpenEditorFromList(gearset) is { } problem)
                 {
@@ -162,9 +180,10 @@ public sealed class GearsetRun(PortraitEditor portraits)
                     return;
                 }
                 var warning = portraits.GameWarning is { } w ? $" The game warns that {w}." : "";
-                Progress = $"{label}: Portrait applied! Look it over and press Save if it's looking good; RePlate closes the " +
-                           $"editor for you after. Closing without saving skips it.{warning}{portraits.Kept}";
-                pressedSave = false;
+                review = $"{label}: Portrait applied! Look it over and press Save if it's looking good; RePlate closes the " +
+                         $"editor for you after. Closing without saving skips it.{warning}{portraits.Kept}";
+                Progress = review;
+                pressedSave = settled = false;
                 closing = false;
                 Go(Step.Review);
                 return;
@@ -173,21 +192,28 @@ public sealed class GearsetRun(PortraitEditor portraits)
                 if (Visible("BannerEditor"))
                 {
                     // Save clears the editor's unsaved changes: that's the player saving, even when nothing changed.
-                    if (!pressedSave && PortraitEditor.Unsaved(owner, gearset.EnabledIndex) == false)
+                    var unsaved = PortraitEditor.Unsaved(owner, gearset.EnabledIndex);
+                    if (settled && !closing && unsaved == true)
                     {
-                        pressedSave = true;
+                        // Changed again after saving: it's theirs again until the next Save.
+                        settled = false;
+                        Progress = review;
+                    }
+                    if (!settled && unsaved == false)
+                    {
+                        pressedSave = settled = true;
                         savedAt = DateTime.UtcNow;
                         Progress = $"{label}: saved. Closing Edit Portrait...";
                     }
                     // A moment to see it saved, then close it for them; with nothing unsaved there's no question to answer.
-                    if (pressedSave && !closing && DateTime.UtcNow - savedAt > CloseDelay)
+                    if (settled && !closing && unsaved == false && DateTime.UtcNow - savedAt > CloseDelay)
                     {
                         closing = true;
                         if (!PortraitEditor.Close()) Progress = $"{label}: saved. Close Edit Portrait to go on.";
                     }
                     return;
                 }
-                var done = pressedSave || Fingerprint(gearset.Id) != before;
+                var done = pressedSave || Fingerprint(gearset) is { } now && before != null && now != before;
                 (done ? saved : notSaved).Add(Title(gearset));
                 Plugin.Log.Information($"{Title(gearset)}: {(done ? "saved" : "not saved")}.");
                 Go(Step.Next);
@@ -216,9 +242,13 @@ public sealed class GearsetRun(PortraitEditor portraits)
     private static string Title(GearsetInfo gearset) =>
         gearset.Name.Length > 0 ? $"{gearset.Name} ({Names.Job(gearset.ClassJob)})" : Names.Job(gearset.ClassJob);
 
-    // The gear set's saved portrait as text, to tell whether the player saved.
-    private string Fingerprint(int id) =>
-        Gearsets.List(owner).FirstOrDefault(g => g.Id == id)?.Portrait is { } portrait ? JsonSerializer.Serialize(portrait) : "none";
+    // The same gear set as it is now, or null when it's gone or something else has its place.
+    private GearsetInfo? Find(GearsetInfo gearset) =>
+        Gearsets.List(owner).FirstOrDefault(g => g.Id == gearset.Id && g.ClassJob == gearset.ClassJob && g.Name == gearset.Name);
+
+    // The gear set's saved portrait as text, to tell whether the player saved; null when the gear set can't be read.
+    private string? Fingerprint(GearsetInfo gearset) =>
+        Find(gearset) is { } found ? found.Portrait is { } portrait ? JsonSerializer.Serialize(portrait) : "none" : null;
 
     private void Go(Step next)
     {

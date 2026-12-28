@@ -85,6 +85,12 @@ public sealed class PlatePreset
     /// <summary>Pinned to the top of the list.</summary>
     public bool Favorite { get; set; }
 
+    /// <summary>
+    /// Whether it was made on a different race, tribe or gender than this one, which moves the camera's framing. One that
+    /// doesn't say counts as different.
+    /// </summary>
+    public bool MadeOnOtherBody(uint race, uint tribe, byte sex) => Race != race || Tribe != tribe || Sex != sex;
+
     public static string CleanName(string name)
     {
         var trimmed = new string(name.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();

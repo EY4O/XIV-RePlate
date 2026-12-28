@@ -37,7 +37,7 @@ public sealed class WelcomeWindow : ThemedWindow
         using (ImRaii.PushColor(ImGuiCol.Text, Theme.AccentText)) Ui.Centered("Welcome to RePlate");
         ImGuiHelpers.ScaledDummy(4);
         ImGui.TextWrapped("RePlate lets you save copies of your Adventure Plate so you can try something new, come back from a " +
-                          "Fantasia and put the old one back in one click!");
+                          "Fantasia and put the old one back, with a look at it before it's saved.");
         ImGuiHelpers.ScaledDummy(4);
         ImGui.TextUnformatted("We'll be guiding you through:");
         ImGuiHelpers.ScaledDummy(2);

@@ -18,7 +18,7 @@ public sealed class PortraitsTab
 {
     private const string FromGearsetPopup = "##fromGearset";
     private const string ApplyPopup = "Put this portrait on gear sets###replateGearsets";
-    private const float CardWidth = 150, PictureHeight = 200, DetailWidth = 340;
+    private const float CardWidth = 150, PictureShape = 4 / 3f, DetailWidth = 340;
     private static readonly TimeSpan CheckDelay = TimeSpan.FromSeconds(1);
 
     private readonly Plugin plugin;
@@ -40,8 +40,7 @@ public sealed class PortraitsTab
     private PlatePreset? applied;
     private DateTime checkAt;
     private string filter = "";
-    private string status = "";
-    private bool statusWarning;
+    private readonly Status status = new();
     private Guid selected;
 
     public PortraitsTab(Plugin plugin, PlateImages images, Thumbnails thumbnails)
@@ -49,7 +48,7 @@ public sealed class PortraitsTab
         this.plugin = plugin;
         this.images = images;
         this.thumbnails = thumbnails;
-        header = new PresetHeader(plugin, images, text => SetStatus(text));
+        header = new PresetHeader(plugin, images, thumbnails, status);
         import = new ImportPopup(plugin);
     }
 
@@ -58,7 +57,7 @@ public sealed class PortraitsTab
         var owner = plugin.CharacterId;
         if (owner == 0)
         {
-            ImGui.TextDisabled("Log in to see your portraits.");
+            Ui.Empty(FontAwesomeIcon.UserCircle, "You're not logged in", "Log in on a character to see their portraits.");
             return;
         }
 
@@ -71,17 +70,17 @@ public sealed class PortraitsTab
         DrawToolbar(owner);
         if (import.Draw(owner) is { } added)
         {
-            if (added.Kind == PresetKind.Plate) SetStatus($"Added \"{added.Name}\" to your adventure plates.");
+            if (added.Kind == PresetKind.Plate) status.Set($"Added \"{added.Name}\" to your adventure plates.", Tone.Good);
             else
             {
                 filter = "";
                 Select(added.Id);
-                SetStatus($"Added \"{added.Name}\".");
+                status.Set($"Added \"{added.Name}\".", Tone.Good);
             }
         }
         DrawFromGearset(owner);
         DrawApplyPopup(owner);
-        ImGui.Separator();
+        if (!plugin.GearsetRun.Running) status.Draw();
 
         var portraits = plugin.Store.For(owner, PresetKind.Portrait)
             .Where(p => filter.Length == 0 || p.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
@@ -106,9 +105,7 @@ public sealed class PortraitsTab
     {
         var config = plugin.Configuration;
         if (config.PortraitTourOffered || plugin.PortraitGuide.Active) return;
-        using (ImRaii.PushColor(ImGuiCol.Text, Theme.AccentText)) ImGui.TextUnformatted("New to Portraits?");
-        ImGui.SameLine();
-        ImGui.TextUnformatted("A short tour shows you how to save a gear set's portrait and put it on others.");
+        Ui.Notice("New to Portraits? A short tour shows you how to save a gear set's portrait and put it on others.", Tone.Accent);
         if (Theme.PrimaryButton("Show me around")) plugin.StartPortraitTour();
         ImGui.SameLine();
         if (ImGui.Button("No thanks"))
@@ -116,7 +113,6 @@ public sealed class PortraitsTab
             config.PortraitTourOffered = true;
             plugin.MarkDirty();
         }
-        ImGui.Separator();
     }
 
     // While gear sets are being done: which one, what to do, and Stop.
@@ -124,17 +120,16 @@ public sealed class PortraitsTab
     {
         var run = plugin.GearsetRun;
         if (!run.Running) return;
-        using (ImRaii.PushColor(ImGuiCol.Text, Theme.AccentText)) ImGui.TextWrapped(run.Progress);
+        Ui.Notice(run.Progress, Tone.Accent);
         if (Theme.DangerButton("Stop"))
             Plugin.Framework.RunOnFrameworkThread(() => plugin.StopAll("Stopped. Anything not saved yet can be undone by closing the editor without saving."));
-        ImGui.Separator();
     }
 
     private void DrawToolbar(ulong owner)
     {
         using (ImRaii.Disabled(loadingGearsets != null || !plugin.Store.CanWrite))
         {
-            if (Theme.PrimaryButton("Save from gear set")) LoadGearsets(owner, FromGearsetPopup);
+            if (Theme.PrimaryButton(FontAwesomeIcon.Save, "Save from gear set")) LoadGearsets(owner, FromGearsetPopup);
             plugin.PortraitGuide.Mark(GuideTarget.SaveFromGearset);
         }
         Ui.TipAlways("Saves a copy of one of your gear sets' portraits.");
@@ -152,18 +147,6 @@ public sealed class PortraitsTab
         ImGui.SameLine();
         ImGui.SetNextItemWidth(180 * ImGuiHelpers.GlobalScale);
         ImGui.InputTextWithHint("##search", "Search", ref filter, 64);
-        if (status.Length > 0)
-        {
-            ImGui.SameLine();
-            if (statusWarning) ImGui.TextColored(Theme.Warning, status);
-            else ImGui.TextDisabled(status);
-        }
-    }
-
-    private void SetStatus(string text, bool warning = false)
-    {
-        status = text;
-        statusWarning = warning;
     }
 
     private void LoadGearsets(ulong owner, string popup)
@@ -207,10 +190,10 @@ public sealed class PortraitsTab
             Portrait = gearset.Portrait,
         };
         plugin.Store.Add(preset);
-        plugin.Store.Save();
+        if (plugin.Store.Save()) status.Set($"Saved \"{preset.Name}\".", Tone.Good);
+        else status.Clear();
         filter = "";
         Select(preset.Id);
-        SetStatus($"Saved \"{preset.Name}\".");
     }
 
     private static string GearsetName(GearsetInfo gearset) => gearset.Name.Length > 0 ? gearset.Name : Names.Job(gearset.ClassJob);
@@ -219,98 +202,84 @@ public sealed class PortraitsTab
     {
         if (portraits.Count == 0)
         {
-            ImGui.TextWrapped(filter.Length > 0
-                ? "Nothing matches."
-                : "No portraits yet. Press Save from gear set to keep a copy of one of your gear sets' portraits.");
+            if (filter.Length > 0) Ui.Empty(FontAwesomeIcon.Search, "Nothing matches", "Try a different name or job.");
+            else Ui.Empty(FontAwesomeIcon.UserCircle, "Save your first portrait", "Press Save from gear set to keep a copy of one of your gear " +
+                "sets' portraits. You can put it on your other gear sets from here.");
             return;
         }
         var scale = ImGuiHelpers.GlobalScale;
         var spacing = ImGui.GetStyle().ItemSpacing.X;
-        var columns = Math.Max(1, (int)((ImGui.GetContentRegionAvail().X + spacing) / (CardWidth * scale + spacing)));
+        var room = ImGui.GetContentRegionAvail().X;
+        var columns = Math.Max(1, (int)MathF.Round((room + spacing) / (CardWidth * scale + spacing)));
+        // As many as come closest to the usual width, then sized to fill the row.
+        var width = MathF.Floor((room - spacing * (columns - 1)) / columns);
         for (var i = 0; i < portraits.Count; i++)
         {
             if (i % columns != 0) ImGui.SameLine();
-            DrawCard(portraits[i]);
+            DrawCard(portraits[i], width);
         }
     }
 
-    // A card: the picture (or the job and pose when there isn't one), then the name and job under it.
-    private void DrawCard(PlatePreset preset)
+    // A card: the picture (or the job and pose when there isn't one), then the name and job on a strip under it.
+    private void DrawCard(PlatePreset preset, float width)
     {
         using var id = ImRaii.PushId(preset.Id.ToString());
         var scale = ImGuiHelpers.GlobalScale;
-        var width = CardWidth * scale;
-        var pictureSize = new Vector2(width, PictureHeight * scale);
-        var line = ImGui.GetTextLineHeightWithSpacing();
+        var line = ImGui.GetTextLineHeight();
+        var pad = 7 * scale;
+        var picture = new Vector2(width, MathF.Round(width * PictureShape));
+        var size = new Vector2(width, picture.Y + pad * 2 + line * 2 + 2 * scale);
         var min = ImGui.GetCursorScreenPos();
-        if (ImGui.InvisibleButton("##card", new Vector2(width, pictureSize.Y + line * 2 + 4 * scale))) Select(preset.Id);
+        if (ImGui.InvisibleButton("##card", size)) Select(preset.Id);
         header.Menu(preset, () => Select(preset.Id));
+        // Cards scrolled out of view aren't drawn, and their pictures aren't loaded.
+        if (!ImGui.IsItemVisible()) return;
         var hovered = ImGui.IsItemHovered();
+        var isSelected = preset.Id == selected;
 
         var draw = ImGui.GetWindowDrawList();
         var rounding = 6 * scale;
-        var pictureMax = min + pictureSize;
-        draw.AddRectFilled(min, pictureMax, ImGui.GetColorU32(ImGuiCol.FrameBg), rounding);
-        if (thumbnails.Get(preset.Id) is { } picture)
+        var max = min + size;
+        var pictureMax = min + picture;
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(hovered ? Theme.CardHover : Theme.Card), rounding);
+        draw.AddRectFilled(min, pictureMax, ImGui.GetColorU32(Theme.Well), rounding, ImDrawFlags.RoundCornersTop);
+        if (thumbnails.Get(preset.Id) is { } shown)
         {
-            // Fill the card, cropping the picture's longer side evenly.
-            var (uv0, uv1) = Cover(picture.Size, pictureSize);
-            draw.AddImageRounded(picture.Handle, min, pictureMax, uv0, uv1, 0xFFFFFFFF, rounding);
+            var (uv0, uv1) = Ui.Cover(shown.Size, picture);
+            draw.AddImageRounded(shown.Handle, min, pictureMax, uv0, uv1, 0xFFFFFFFF, rounding, ImDrawFlags.RoundCornersTop);
         }
-        else
-        {
-            var iconSize = 48 * scale;
-            if (Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(Names.JobIcon(preset.ClassJob))).GetWrapOrDefault() is { } icon &&
-                preset.ClassJob != 0)
-            {
-                var iconMin = new Vector2(min.X + (width - iconSize) / 2, min.Y + pictureSize.Y * 0.3f);
-                draw.AddImage(icon.Handle, iconMin, iconMin + new Vector2(iconSize));
-            }
-            if (preset.Portrait is { } portrait)
-            {
-                var pose = Names.Pose(portrait.Pose);
-                var wrap = width - 12 * scale;
-                var size = ImGui.CalcTextSize(pose, false, wrap);
-                draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(min.X + (width - size.X) / 2, min.Y + pictureSize.Y * 0.3f + iconSize + 8 * scale),
-                    ImGui.GetColorU32(Theme.Muted), pose, wrap);
-            }
-        }
+        else DrawPlaceholder(draw, preset, min, picture);
         if (preset.Favorite)
         {
-            using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
-                draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * 0.8f, min + new Vector2(6 * scale), ImGui.GetColorU32(Theme.AccentText),
-                    FontAwesomeIcon.Star.ToIconString());
+            // On a dark spot, so it shows on any picture.
+            var center = min + new Vector2(15 * scale);
+            draw.AddCircleFilled(center, 10 * scale, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.55f)));
+            Ui.Icon(draw, FontAwesomeIcon.Star, center, Theme.AccentText, 0.7f);
         }
-        var selectedCard = preset.Id == selected;
-        if (selectedCard || hovered)
-            draw.AddRect(min, pictureMax, ImGui.GetColorU32(selectedCard ? Theme.Accent : Theme.Muted), rounding, selectedCard ? 2.5f * scale : 1f * scale);
+        var edge = isSelected ? Theme.AccentText : hovered ? Theme.Muted : Theme.Edge;
+        draw.AddRect(min, max, ImGui.GetColorU32(edge), rounding, (isSelected ? 2 : 1) * scale);
 
-        var textTop = pictureMax.Y + 3 * scale;
-        draw.AddText(new Vector2(min.X, textTop), ImGui.GetColorU32(selectedCard ? Theme.AccentText : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]),
-            Fit(preset.Name, width));
-        var job = string.Join(" · ", new[] { Names.Job(preset.ClassJob), preset.Imported ? "Shared" : "" }.Where(s => s.Length > 0));
-        draw.AddText(new Vector2(min.X, textTop + line), ImGui.GetColorU32(Theme.Muted), Fit(job, width));
+        var text = new Vector2(min.X + pad, pictureMax.Y + pad);
+        draw.AddText(text, ImGui.GetColorU32(isSelected ? Theme.AccentText : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]), Ui.Fit(preset.Name, width - pad * 2));
+        var details = string.Join(" · ", new[] { Names.Job(preset.ClassJob), preset.Imported ? "Shared" : "" }.Where(s => s.Length > 0));
+        draw.AddText(text + new Vector2(0, line + 2 * scale), ImGui.GetColorU32(Theme.Muted), Ui.Fit(details, width - pad * 2));
     }
 
-    private static (Vector2 Uv0, Vector2 Uv1) Cover(Vector2 picture, Vector2 card)
+    // Without a picture: the job's icon and the pose's name.
+    private static void DrawPlaceholder(ImDrawListPtr draw, PlatePreset preset, Vector2 min, Vector2 size)
     {
-        var pictureAspect = picture.X / picture.Y;
-        var cardAspect = card.X / card.Y;
-        if (pictureAspect > cardAspect)
-        {
-            var part = cardAspect / pictureAspect;
-            return (new Vector2((1 - part) / 2, 0), new Vector2((1 + part) / 2, 1));
-        }
-        var height = pictureAspect / cardAspect;
-        return (new Vector2(0, (1 - height) / 2), new Vector2(1, (1 + height) / 2));
-    }
-
-    // Shortens text with "..." until it fits the card.
-    private static string Fit(string text, float width)
-    {
-        if (ImGui.CalcTextSize(text).X <= width) return text;
-        while (text.Length > 1 && ImGui.CalcTextSize(text + "...").X > width) text = text[..^1];
-        return text + "...";
+        var scale = ImGuiHelpers.GlobalScale;
+        var iconSize = 48 * scale;
+        var iconMin = min + new Vector2((size.X - iconSize) / 2, size.Y * 0.3f);
+        if (preset.ClassJob != 0 && Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(Names.JobIcon(preset.ClassJob))).GetWrapOrDefault() is { } icon)
+            draw.AddImage(icon.Handle, iconMin, iconMin + new Vector2(iconSize));
+        else Ui.Icon(draw, FontAwesomeIcon.UserCircle, iconMin + new Vector2(iconSize / 2), Theme.Muted, 1.8f);
+        if (preset.Portrait is not { } portrait) return;
+        var pose = Names.Pose(portrait.Pose);
+        var wrap = size.X - 12 * scale;
+        var text = ImGui.CalcTextSize(pose, false, wrap);
+        draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(min.X + (size.X - text.X) / 2, iconMin.Y + iconSize + 8 * scale),
+            ImGui.GetColorU32(Theme.Muted), pose, wrap);
     }
 
     private static void Icon(uint iconId, float size)
@@ -325,27 +294,23 @@ public sealed class PortraitsTab
     {
         if (preset == null)
         {
-            ImGui.TextDisabled("Select a portrait.");
             return;
         }
         var job = Names.Job(preset.ClassJob);
         var made = string.Join(" · ", new[] { job, Names.Race(preset.Race, preset.Sex) }.Where(s => s.Length > 0));
         var subtitle = preset.Imported
-            ? $"Shared{(made.Length > 0 ? $", made on {made}" : "")} - Added {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}"
-            : $"{made} - Created {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}";
+            ? $"Shared{(made.Length > 0 ? $", made on {made}" : "")} · Added {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}"
+            : $"{made} · Created {preset.CreatedAt.ToLocalTime():MM-dd-yyyy}";
         if (header.Draw(preset, subtitle))
         {
-            thumbnails.Forget(preset.Id);
             selected = Guid.Empty;
             return;
         }
         ImGui.Spacing();
         DrawActions(preset);
         ImGui.Spacing();
-        ImGui.Separator();
-        Summary.Portrait(preset.Portrait);
-        ImGui.Separator();
         images.Draw(plugin.Store.CanWrite);
+        Summary.Portrait(preset.Portrait);
     }
 
     private bool Busy => plugin.GearsetRun.Running || plugin.Restore.Running || plugin.Designs.Running ||
@@ -355,7 +320,7 @@ public sealed class PortraitsTab
     {
         using (ImRaii.Disabled(Busy))
         {
-            if (Theme.PrimaryButton("Apply to gear sets..."))
+            if (Theme.PrimaryButton(FontAwesomeIcon.PaintBrush, "Apply to gear sets..."))
             {
                 ticked.Clear();
                 LoadGearsets(plugin.CharacterId, ApplyPopup);
@@ -410,7 +375,7 @@ public sealed class PortraitsTab
             if (Theme.PrimaryButton($"Start ({ticked.Count})") && preset != null)
             {
                 var picked = gearsets.Where(g => ticked.Contains(g.Id)).ToList();
-                SetStatus("Starting...");
+                status.Set("Starting...");
                 starting = Plugin.Framework.RunOnFrameworkThread(() => plugin.GearsetRun.Start(preset, owner, picked));
                 ImGui.CloseCurrentPopup();
             }
@@ -424,7 +389,7 @@ public sealed class PortraitsTab
     {
         var owner = plugin.CharacterId;
         applied = preset;
-        SetStatus("Applying...");
+        status.Set("Applying...");
         // Into whichever Edit Portrait is open: a gear set's, or your plate's.
         applying = Plugin.Framework.RunOnFrameworkThread(() => plugin.Editor.Apply(preset, owner, PortraitEditor.OpenGearset()));
     }
@@ -434,8 +399,8 @@ public sealed class PortraitsTab
         if (opening is { IsCompleted: true } open)
         {
             opening = null;
-            if (!open.IsCompletedSuccessfully) SetStatus("Couldn't open the Portraits window.", true);
-            else if (open.Result is { } problem) SetStatus(problem, true);
+            if (!open.IsCompletedSuccessfully) status.Set("Couldn't open the Portraits window.", Tone.Bad);
+            else if (open.Result is { } problem) status.Set(problem, Tone.Warning);
         }
 
         if (loadingGearsets is { IsCompleted: true } loaded)
@@ -452,12 +417,13 @@ public sealed class PortraitsTab
             starting = null;
             if (!start.IsCompletedSuccessfully)
             {
-                SetStatus("Couldn't start.", true);
+                status.Set("Couldn't start.", Tone.Bad);
                 Plugin.Log.Error(start.Exception!, "Starting the gear set run failed");
             }
-            else SetStatus(start.Result.Message, !start.Result.Applied);
+            else if (start.Result.Applied) status.Clear();
+            else status.Set(start.Result.Message, Tone.Warning);
         }
-        if (plugin.GearsetRun.TakeResult() is { } result) SetStatus(result.Message, !result.Clean);
+        if (plugin.GearsetRun.TakeResult() is { } result) ShowResult(result);
 
         // Apply Portrait: apply, wait for the pose to settle, then read the editor back.
         if (applying is { IsCompleted: true } apply)
@@ -465,12 +431,12 @@ public sealed class PortraitsTab
             applying = null;
             if (!apply.IsCompletedSuccessfully)
             {
-                SetStatus("Couldn't apply the portrait.", true);
+                status.Set("Couldn't apply the portrait.", Tone.Bad);
                 Plugin.Log.Error(apply.Exception!, "Applying the portrait failed");
                 applied = null;
                 return;
             }
-            SetStatus(apply.Result.Message, !apply.Result.Applied);
+            status.Set(apply.Result.Message, apply.Result.Applied ? Tone.Info : Tone.Warning);
             if (apply.Result.Applied) checkAt = DateTime.UtcNow + CheckDelay;
             else applied = null;
         }
@@ -478,15 +444,21 @@ public sealed class PortraitsTab
             checking = Plugin.Framework.RunOnFrameworkThread(() => plugin.Editor.Verify(preset, owner));
         if (checking is not { IsCompleted: true } check) return;
         checking = null;
+        var body = Plugin.PlayerState;
+        var otherBody = applied?.MadeOnOtherBody(body.Race.RowId, body.Tribe.RowId, (byte)body.Sex) ?? false;
         applied = null;
         if (!check.IsCompletedSuccessfully)
         {
-            SetStatus("Couldn't check the editor.", true);
+            status.Set("Couldn't check the editor.", Tone.Bad);
             Plugin.Log.Error(check.Exception!, "Checking the portrait failed");
             return;
         }
-        SetStatus(check.Result.Message, !check.Result.Clean);
+        var note = check.Result.Applied && otherBody ? " It was made on a different race or gender, so check the framing." : "";
+        status.Set(check.Result.Message + note, check.Result.Clean && note.Length == 0 ? Tone.Good : Tone.Warning);
     }
+
+    /// <summary>Shows how a gear set run ended. Also called when it ended with the window closed.</summary>
+    public void ShowResult(ApplyResult result) => status.Set(result.Message, result.Clean ? Tone.Good : Tone.Warning);
 
     private void Select(Guid id)
     {

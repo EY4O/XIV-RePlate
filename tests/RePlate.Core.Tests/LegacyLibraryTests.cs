@@ -81,5 +81,7 @@ public class LegacyLibraryTests
     {
         Assert.Throws<JsonException>(() => LegacyLibrary.Read("""{ "Version": 3, "Portraits": [] }""", out _));
         Assert.Throws<JsonException>(() => LegacyLibrary.Read("""{ "Presets": [] }""", out _));
+        Assert.Throws<JsonException>(() => LegacyLibrary.Read("""{ "Version": "1", "Portraits": [] }""", out _));
+        Assert.Throws<JsonException>(() => LegacyLibrary.Read("[]", out _));
     }
 }

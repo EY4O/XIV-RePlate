@@ -11,6 +11,7 @@ just a change of mind.
 
 - Save everything in one click: Grab the full look (pose, expression, lighting, background, frames, accents, and base layout) without manually writing down settings.
 - Smarter restoring: RePlate opens the in-game editor, dials in your saved setup, and pauses so you can double-check the final result before saving. It skips parts that already match, calls out anything you haven't unlocked yet, and can even hit Save automatically if you turn that setting on.
+- Undo: RePlate keeps what your plate had before each of your last five restores, so you can always go back.
 - Gear set gallery: Store your favorite looks in a central gallery and apply one portrait across multiple jobs. If a job can't use a pose or anything else in it, that gear set keeps what it already had.
 - Test before committing: Drop a saved preset directly into Edit Portrait or Edit Plate Design to tweak the details by hand before saving.
 - Easy sharing: Swap plates using simple text codes. If someone shares a preset with items you don't own yet, your current style stays untouched, and the import stops right before saving so you can review it first.
@@ -22,8 +23,8 @@ just a change of mind.
 
 - RePlate only uses the game's own windows. It opens your plate, picks Edit Portrait or Edit Plate Design, and fills them in the same way you would by hand.
 - Nothing is saved unless you say so. By default it stops before Save so you can check the result, and shared plates and gear set portraits always do.
-- Anything your character hasn't unlocked is checked with the game's own unlock check and left as it was.
-- No network, no hooks, and nothing about other players is kept. Your plates and pictures stay in your Dalamud settings folder.
+- Your own saved plates are refused if they need something this character hasn't unlocked. For shared plates and gear sets, that part is left as it was. Portraits are checked against the game's own unlock conditions, and plate designs against what Edit Plate Design lets you pick.
+- No network, no hooks, and nothing about other players is kept. Your plates and pictures stay in your Dalamud settings folder, with a copy of the library from before its last save in case the file is ever damaged.
 
 ## Installation
 

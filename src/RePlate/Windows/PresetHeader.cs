@@ -11,7 +11,7 @@ namespace RePlate.Windows;
 /// The name of the selected plate or portrait with Rename, Share and Delete at the right, and the same three (plus
 /// favourite and a HaselTweaks code) in the right-click menu. Both tabs use one each.
 /// </summary>
-public sealed class PresetHeader(Plugin plugin, PlateImages images, Action<string> status)
+public sealed class PresetHeader(Plugin plugin, PlateImages images, Thumbnails thumbnails, Status status)
 {
     private const string DeleteQuestion = "Delete this and its picture?";
 
@@ -62,7 +62,7 @@ public sealed class PresetHeader(Plugin plugin, PlateImages images, Action<strin
             Ui.Tip("Copies a code anyone with RePlate can import. It holds what's saved here, not who you are, and not its picture." +
                    (Plugin.HaselTweaksLoaded() ? " Right-click it in the list for a HaselTweaks code instead." : ""));
             ImGui.SameLine();
-            if (Theme.DangerButton("Delete")) confirmDelete = true;
+            if (Theme.DangerButton("Delete", quiet: true)) confirmDelete = true;
 
             // The question gets its own line, with its buttons beside it when they fit.
             if (confirmDelete)
@@ -72,17 +72,22 @@ public sealed class PresetHeader(Plugin plugin, PlateImages images, Action<strin
                 FitOnLine(Width("Yes, delete", "Keep"), right);
                 if (Theme.DangerButton("Yes, delete"))
                 {
-                    plugin.Store.Remove(preset.Id);
-                    plugin.Store.Save();
-                    images.Delete(preset.Id);
                     confirmDelete = false;
-                    deleted = true;
+                    plugin.Store.Remove(preset.Id);
+                    if (plugin.Store.Save())
+                    {
+                        images.Delete(preset.Id);
+                        thumbnails.Forget(preset.Id);
+                        deleted = true;
+                    }
+                    // Still in the file, so it stays here too, with its picture.
+                    else plugin.Store.Add(preset);
                 }
                 ImGui.SameLine();
                 if (ImGui.SmallButton("Keep")) confirmDelete = false;
             }
         }
-        ImGui.TextDisabled(subtitle);
+        Ui.Note(subtitle);
         return deleted;
     }
 
@@ -122,9 +127,9 @@ public sealed class PresetHeader(Plugin plugin, PlateImages images, Action<strin
         if (preset.Portrait is { } portrait && Plugin.HaselTweaksLoaded() && ImGui.MenuItem("Copy for HaselTweaks"))
         {
             ImGui.SetClipboardText(HaselTweaksCode.Encode(portrait));
-            status(preset.Kind == PresetKind.Plate
+            status.Set(preset.Kind == PresetKind.Plate
                 ? "HaselTweaks code copied. It holds the portrait only; the plate design stays with RePlate."
-                : "HaselTweaks code copied. Its Paste button in Edit Portrait can use it now.");
+                : "HaselTweaks code copied. Its Paste button in Edit Portrait can use it now.", Tone.Good);
         }
         using (ImRaii.Disabled(!plugin.Store.CanWrite))
         {
@@ -147,6 +152,6 @@ public sealed class PresetHeader(Plugin plugin, PlateImages images, Action<strin
     private void Share(PlatePreset preset)
     {
         ImGui.SetClipboardText(ShareCode.Encode(preset));
-        status("Share code copied. Paste it wherever you like.");
+        status.Set("Share code copied. Paste it wherever you like.", Tone.Good);
     }
 }

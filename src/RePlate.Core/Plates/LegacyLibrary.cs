@@ -10,7 +10,8 @@ public static class LegacyLibrary
         skipped = 0;
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
-        if (!root.TryGetProperty("Version", out var version) || version.GetInt32() is not (1 or 2) ||
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("Version", out var version) ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number is not (1 or 2) ||
             !root.TryGetProperty("Portraits", out var entries) || entries.ValueKind != JsonValueKind.Array)
             throw new JsonException("Not a RePlate library from an earlier version.");
 
