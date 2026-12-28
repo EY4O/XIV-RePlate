@@ -235,6 +235,7 @@ public sealed class Plugin : IDalamudPlugin
         portraitImages.Dispose();
         thumbnails.Dispose();
         Theme.UnloadFonts();
+        SharpImages.Clear();
         if (dirtySince != null) Configuration.Save();
     }
 }

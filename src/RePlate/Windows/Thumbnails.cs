@@ -5,7 +5,6 @@ using System.Linq;
 using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
-using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using RePlate.Core.Images;
 
@@ -18,7 +17,7 @@ namespace RePlate.Windows;
 public sealed class Thumbnails(ImageFiles files) : IDisposable
 {
     private const int LoadingAtOnce = 3;
-    private const int LongestSide = 640;
+    private const int LongestSide = 1024;
     private static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan KeepFor = TimeSpan.FromSeconds(30);
 
@@ -28,15 +27,15 @@ public sealed class Thumbnails(ImageFiles files) : IDisposable
         public DateTime CheckAt;
         public DateTime LastAsked;
         public bool Broken;
-        public Task<IDalamudTextureWrap>? Loading;
-        public IDalamudTextureWrap? Picture;
+        public Task<PictureSizes>? Loading;
+        public PictureSizes? Picture;
     }
 
     private readonly Dictionary<Guid, Entry> entries = [];
     private DateTime nextTidy;
 
-    /// <summary>The picture for a card, or null while it loads or when there isn't one.</summary>
-    public IDalamudTextureWrap? Get(Guid id)
+    /// <summary>The picture to fill a card's box with, or null while it loads or when there isn't one.</summary>
+    public IDalamudTextureWrap? Get(Guid id, Vector2 box)
     {
         if (!entries.TryGetValue(id, out var entry)) entries[id] = entry = new Entry();
 
@@ -74,29 +73,13 @@ public sealed class Thumbnails(ImageFiles files) : IDisposable
             entry.Loading = Task.Run(() => LoadAsync(path));
         }
         Tidy(now);
-        return entry.Picture;
+        return entry.Picture?.Fill(box);
     }
 
-    private static async Task<IDalamudTextureWrap> LoadAsync(string path)
+    private static async Task<PictureSizes> LoadAsync(string path)
     {
         var png = await ImageFiles.ReadAsync(path, CancellationToken.None);
-        var full = await Plugin.TextureProvider.CreateFromImageAsync(png, "RePlate card");
-        var scale = LongestSide / (float)Math.Max(full.Width, full.Height);
-        if (scale >= 1) return full;
-        try
-        {
-            return await Plugin.TextureProvider.CreateFromExistingTextureAsync(full, new TextureModificationArgs
-            {
-                Uv0 = Vector2.Zero,
-                Uv1 = Vector2.One,
-                NewWidth = Math.Max(1, (int)(full.Width * scale)),
-                NewHeight = Math.Max(1, (int)(full.Height * scale)),
-            }, leaveWrapOpen: true, debugName: "RePlate card");
-        }
-        finally
-        {
-            full.Dispose();
-        }
+        return await PictureSizes.TakeAsync(await Plugin.TextureProvider.CreateFromImageAsync(png, "RePlate card"), LongestSide);
     }
 
     private void Tidy(DateTime now)

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using Dalamud;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
@@ -29,13 +31,30 @@ internal static class Theme
     private static IFontHandle? gameFont;
     private static IFontHandle? titleFont;
 
+    // The icon font at the sizes RePlate draws icons in, as multiples of the normal one, with the icons it uses. Any
+    // other size or icon still shows, but stretched and so a little soft.
+    private static readonly float[] IconScales = [0.5f, 0.7f, 0.9f, 1.5f, 1.9f];
+    private static readonly FontAwesomeIcon[] ScaledIcons =
+    [
+        FontAwesomeIcon.EyeDropper, FontAwesomeIcon.HourglassHalf, FontAwesomeIcon.IdCard, FontAwesomeIcon.Image,
+        FontAwesomeIcon.Search, FontAwesomeIcon.Star, FontAwesomeIcon.Times, FontAwesomeIcon.UserCircle,
+    ];
+    private static readonly Dictionary<float, IFontHandle> IconFonts = [];
+
     public static void Use(Configuration configuration) => config = configuration;
 
-    /// <summary>The game's text and window title fonts, loaded once for the game style.</summary>
+    /// <summary>The game's text and window title fonts, for the game style, and the icon font in its other sizes. Loaded once.</summary>
     public static void LoadFonts(IFontAtlas atlas)
     {
         gameFont = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Axis12));
         titleFont = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.TrumpGothic184));
+        foreach (var scale in IconScales)
+            IconFonts[scale] = atlas.NewDelegateFontHandle(e => e.OnPreBuild(
+                toolkit => toolkit.AddDalamudAssetFont(DalamudAsset.FontAwesomeFreeSolid, new SafeFontConfig
+                {
+                    SizePx = UiBuilder.DefaultFontSizePx * scale,
+                    GlyphRanges = [.. ScaledIcons.SelectMany(icon => new[] { (ushort)icon, (ushort)icon }), 0],
+                })));
     }
 
     public static void UnloadFonts()
@@ -43,7 +62,13 @@ internal static class Theme
         gameFont?.Dispose();
         titleFont?.Dispose();
         gameFont = titleFont = null;
+        foreach (var font in IconFonts.Values) font.Dispose();
+        IconFonts.Clear();
     }
+
+    /// <summary>The icon font made at this multiple of its normal size, or null when there is none for this icon.</summary>
+    public static IFontHandle? IconFont(FontAwesomeIcon icon, float scale) =>
+        IconFonts.TryGetValue(scale, out var font) && font.Available && ScaledIcons.Contains(icon) ? font : null;
 
     public static bool On => config?.UseTheme ?? false;
 

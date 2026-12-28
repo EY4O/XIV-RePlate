@@ -5,7 +5,6 @@ using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using RePlate.Core.Plates;
@@ -243,7 +242,7 @@ public sealed class PortraitsTab
         var pictureMax = min + picture;
         draw.AddRectFilled(min, max, ImGui.GetColorU32(hovered ? Theme.CardHover : Theme.Card), rounding);
         draw.AddRectFilled(min, pictureMax, ImGui.GetColorU32(Theme.Well), rounding, ImDrawFlags.RoundCornersTop);
-        if (thumbnails.Get(preset.Id) is { } shown)
+        if (thumbnails.Get(preset.Id, picture) is { } shown)
         {
             var (uv0, uv1) = Ui.Cover(shown.Size, picture);
             draw.AddImageRounded(shown.Handle, min, pictureMax, uv0, uv1, 0xFFFFFFFF, rounding, ImDrawFlags.RoundCornersTop);
@@ -269,11 +268,11 @@ public sealed class PortraitsTab
     private static void DrawPlaceholder(ImDrawListPtr draw, PlatePreset preset, Vector2 min, Vector2 size)
     {
         var scale = ImGuiHelpers.GlobalScale;
-        var iconSize = 48 * scale;
-        var iconMin = min + new Vector2((size.X - iconSize) / 2, size.Y * 0.3f);
-        if (preset.ClassJob != 0 && Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(Names.JobIcon(preset.ClassJob))).GetWrapOrDefault() is { } icon)
+        var iconSize = MathF.Round(48 * scale);
+        var iconMin = new Vector2(MathF.Round(min.X + (size.X - iconSize) / 2), MathF.Round(min.Y + size.Y * 0.3f));
+        if (preset.ClassJob != 0 && SharpImages.Icon(Names.JobIcon(preset.ClassJob), false, iconSize) is { } icon)
             draw.AddImage(icon.Handle, iconMin, iconMin + new Vector2(iconSize));
-        else Ui.Icon(draw, FontAwesomeIcon.UserCircle, iconMin + new Vector2(iconSize / 2), Theme.Muted, 1.8f);
+        else Ui.Icon(draw, FontAwesomeIcon.UserCircle, iconMin + new Vector2(iconSize / 2), Theme.Muted, 1.9f);
         if (preset.Portrait is not { } portrait) return;
         var pose = Names.Pose(portrait.Pose);
         var wrap = size.X - 12 * scale;
@@ -284,9 +283,7 @@ public sealed class PortraitsTab
 
     private static void Icon(uint iconId, float size)
     {
-        if (iconId != 0 && Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(iconId)).GetWrapOrDefault() is { } icon)
-            ImGui.Image(icon.Handle, new Vector2(size));
-        else ImGui.Dummy(new Vector2(size));
+        SharpImages.DrawIcon(iconId, false, size);
         ImGui.SameLine();
     }
 

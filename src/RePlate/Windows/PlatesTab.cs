@@ -330,7 +330,7 @@ public sealed class PlatesTab
         var pictureMin = min + new Vector2(pad + 2 * scale, pad);
         var pictureSize = new Vector2((size.Y - pad * 2) * 1.6f, size.Y - pad * 2);
         draw.AddRectFilled(pictureMin, pictureMin + pictureSize, ImGui.GetColorU32(Theme.Well), 3 * scale);
-        if (thumbnails.Get(preset.Id) is { } picture)
+        if (thumbnails.Get(preset.Id, pictureSize) is { } picture)
         {
             var (uv0, uv1) = Ui.Cover(picture.Size, pictureSize);
             draw.AddImageRounded(picture.Handle, pictureMin, pictureMin + pictureSize, uv0, uv1, 0xFFFFFFFF, 3 * scale);

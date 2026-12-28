@@ -4,7 +4,6 @@ using System.IO;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 
@@ -80,7 +79,7 @@ internal static class Ui
             var center = new Vector2(min.X + size.X - padding.X - line / 2, min.Y + padding.Y + line / 2);
             ImGui.SetCursorScreenPos(center - new Vector2(line / 2 + 3 * scale));
             closed = ImGui.InvisibleButton("##closeNotice", new Vector2(line + 6 * scale));
-            Icon(draw, FontAwesomeIcon.Times, center, ImGui.IsItemHovered() ? color : Theme.Muted, 0.85f);
+            Icon(draw, FontAwesomeIcon.Times, center, ImGui.IsItemHovered() ? color : Theme.Muted, 0.9f);
             Tip("Hide this message");
             ImGui.SetCursorScreenPos(min);
         }
@@ -92,7 +91,9 @@ internal static class Ui
     public static void Icon(ImDrawListPtr draw, FontAwesomeIcon icon, Vector2 center, Vector4 color, float scale = 1)
     {
         var text = icon.ToIconString();
-        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        var made = Theme.IconFont(icon, scale);
+        if (made != null) scale = 1;
+        using ((made ?? Plugin.PluginInterface.UiBuilder.IconFontHandle).Push())
         {
             var size = ImGui.CalcTextSize(text) * scale;
             draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * scale, center - size / 2, ImGui.GetColorU32(color), text);
@@ -170,8 +171,10 @@ internal static class Ui
     {
         var draw = ImGui.GetWindowDrawList();
         draw.AddRectFilled(min, min + size, ImGui.GetColorU32(Theme.Well), rounding);
-        if (icon == 0 || !Plugin.TextureProvider.TryGetFromGameIcon(new GameIconLookup(icon), out var shared) ||
-            shared.GetWrapOrDefault() is not { } picture) return;
+        // On whole pixels, where a picture made at this size is sharp.
+        min = new Vector2(MathF.Round(min.X), MathF.Round(min.Y));
+        size = new Vector2(MathF.Round(size.X), MathF.Round(size.Y));
+        if (icon == 0 || SharpImages.Icon(icon, false, Math.Max(size.X, size.Y)) is not { } picture) return;
         var (uv0, uv1) = Cover(picture.Size, size);
         draw.AddImageRounded(picture.Handle, min, min + size, uv0, uv1, 0xFFFFFFFF, rounding);
     }
@@ -193,9 +196,8 @@ internal static class Ui
     public static void Logo(float size)
     {
         var path = Path.Combine(Plugin.PluginInterface.AssemblyLocation.DirectoryName ?? "", "images", "logo.png");
-        if (Plugin.TextureProvider.GetFromFile(path).GetWrapOrDefault() is not { } icon) return;
-        var scaled = new Vector2(size, size) * ImGuiHelpers.GlobalScale;
-        ImGui.SetCursorPosX(Math.Max(0, (ImGui.GetContentRegionAvail().X - scaled.X) / 2) + ImGui.GetCursorPosX());
-        ImGui.Image(icon.Handle, scaled);
+        var scaled = size * ImGuiHelpers.GlobalScale;
+        ImGui.SetCursorPosX(Math.Max(0, (ImGui.GetContentRegionAvail().X - scaled) / 2) + ImGui.GetCursorPosX());
+        SharpImages.DrawFile(path, scaled);
     }
 }

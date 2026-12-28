@@ -30,6 +30,8 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
     private CancellationTokenSource? cancel;
     private Task<Result>? pending;
     private IDalamudTextureWrap? picture;
+    private IDalamudTextureWrap? copiesOf;
+    private Task<PictureSizes>? copies;
     private byte[]? unsaved;
     private ImageCrop? suggestion;
     private Vector2 dragStart;
@@ -146,6 +148,7 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
 
     private void DrawPicture()
     {
+        MakeCopies();
         if (picture == null)
         {
             DrawEmpty();
@@ -156,11 +159,14 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
         var room = new Vector2(ImGui.GetContentRegionAvail().X,
             unsaved != null ? Math.Max(ImGui.GetContentRegionAvail().Y, height * 0.6f) : Math.Max(180 * ImGuiHelpers.GlobalScale, height * 0.42f));
         var scale = Math.Min(1f, Math.Min(Math.Max(1, room.X) / picture.Width, Math.Max(1, room.Y) / picture.Height));
-        var size = picture.Size * scale;
+        var size = new Vector2(MathF.Round(picture.Width * scale), MathF.Round(picture.Height * scale));
+        var shown = copies is { IsCompletedSuccessfully: true } made ? made.Result.AtLeast(size.X) ?? picture : picture;
         ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (room.X - size.X) / 2));
         var origin = ImGui.GetCursorScreenPos();
+        origin = new Vector2(MathF.Round(origin.X), MathF.Round(origin.Y));
+        ImGui.SetCursorScreenPos(origin);
         var rounding = unsaved == null ? 6 * ImGuiHelpers.GlobalScale : 0;
-        ImGui.GetWindowDrawList().AddImageRounded(picture.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, rounding);
+        ImGui.GetWindowDrawList().AddImageRounded(shown.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, rounding);
         ImGui.Dummy(size);
         if (unsaved == null || Busy) return;
 
@@ -181,6 +187,19 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
         if ((suggestion ?? ImageCrop.FromSelection(dragStart, dragEnd, picture.Width, picture.Height)) is { } area)
             ImGui.GetWindowDrawList().AddRect(origin + area.Uv0(picture.Width, picture.Height) * size,
                 origin + area.Uv1(picture.Width, picture.Height) * size, ImGui.GetColorU32(Theme.Accent), 0f, 2f);
+    }
+
+    // Smaller copies of the picture on show, for drawing it smoothly. Until they're ready it's drawn from the picture itself.
+    private void MakeCopies()
+    {
+        if (ReferenceEquals(copiesOf, picture)) return;
+        copies?.ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully) t.Result.Dispose();
+            else Plugin.Log.Warning(t.Exception, "Couldn't make smaller copies of a picture");
+        }, TaskScheduler.Default);
+        copiesOf = picture;
+        copies = picture == null ? null : PictureSizes.CopiesOfAsync(picture);
     }
 
     private void StartCapture()
@@ -388,6 +407,7 @@ public sealed class PlateImages(ImageFiles files, Func<Task<(Vector2 Position, V
         cancel = null;
         picture?.Dispose();
         picture = null;
+        MakeCopies();
         unsaved = null;
         ClearSelection();
         missing = false;
