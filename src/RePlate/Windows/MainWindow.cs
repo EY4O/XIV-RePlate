@@ -35,7 +35,7 @@ public sealed class MainWindow : ThemedWindow
         });
     }
 
-    /// <summary>Opens the window on the Adventure Plates tab.</summary>
+    /// <summary>Opens the window on the Adventurer Plates tab.</summary>
     public void ShowPlates()
     {
         showPlates = true;
@@ -71,7 +71,7 @@ public sealed class MainWindow : ThemedWindow
     {
         var platesFlags = showPlates ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
         showPlates = false;
-        using (var tab = ImRaii.TabItem("Adventure Plates", platesFlags))
+        using (var tab = ImRaii.TabItem("Adventurer Plates", platesFlags))
         {
             if (tab.Success) plates.Draw();
         }

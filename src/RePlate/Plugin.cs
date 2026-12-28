@@ -117,7 +117,7 @@ public sealed class Plugin : IDalamudPlugin
     public void ToggleSettings() => settings.Toggle();
     public void OpenWelcome() => welcome.Open();
 
-    /// <summary>Starts the guided tour on the Adventure Plates tab.</summary>
+    /// <summary>Starts the guided tour on the Adventurer Plates tab.</summary>
     public void StartTour()
     {
         Guide.Start();

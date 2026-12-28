@@ -70,7 +70,7 @@ public sealed class PortraitsTab
         DrawToolbar(owner);
         if (import.Draw(owner) is { } added)
         {
-            if (added.Kind == PresetKind.Plate) status.Set($"Added \"{added.Name}\" to your adventure plates.", Tone.Good);
+            if (added.Kind == PresetKind.Plate) status.Set($"Added \"{added.Name}\" to your adventurer plates.", Tone.Good);
             else
             {
                 filter = "";

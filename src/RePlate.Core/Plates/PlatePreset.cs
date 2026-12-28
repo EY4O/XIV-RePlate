@@ -50,7 +50,7 @@ public sealed record PlateDesign
     public required bool InvertPortraitPlacement { get; init; }
 }
 
-/// <summary>An adventure plate (portrait and design), or a portrait on its own for gear sets.</summary>
+/// <summary>An adventurer plate (portrait and design), or a portrait on its own for gear sets.</summary>
 public enum PresetKind { Plate, Portrait }
 
 public sealed class PlatePreset
